@@ -1,4 +1,5 @@
 """Generate barplot and saves it."""
+
 from math import ceil
 import matplotlib.pyplot as plt
 import seaborn as sns
@@ -12,17 +13,17 @@ def autolabel(ax, rects, thresh):
         height = rect.get_height()
         width = rect.get_width()
         if height > thresh:
-            color = "green"
+            color = 'green'
         else:
-            color = "black"
+            color = 'black'
 
         if height != 0:
             ax.text(
                 rect.get_x() + width / 2.0,
                 width + 1.0 * height,
-                "%d" % int(height),
-                ha="center",
-                va="bottom",
+                '%d' % int(height),
+                ha='center',
+                va='bottom',
                 color=color,
                 size=14,
             )
@@ -32,15 +33,7 @@ def autolabel(ax, rects, thresh):
 def _simple_barplot(ax, bars, vals, stds, thresholds, pval, width, colors, offset):
     for j, val in enumerate(vals):
         pos = j + 1
-        bars.append(
-            ax.bar(
-                offset + pos,
-                val,
-                width,
-                color=colors[j],
-                yerr=stds[j] if stds is not None else stds,
-            )
-        )
+        bars.append(ax.bar(offset + pos, val, width, color=colors[j], yerr=stds[j] if stds is not None else stds))
 
         if thresholds is not None:
             start = (
@@ -52,8 +45,8 @@ def _simple_barplot(ax, bars, vals, stds, thresholds, pval, width, colors, offse
             ax.plot(
                 [start, end],
                 [thresholds[j], thresholds[j]],
-                "k--",
-                label="p < {}".format(pval) if pval != 0 and j == 0 else "",
+                'k--',
+                label='p < {}'.format(pval) if pval != 0 and j == 0 else '',
             )
 
     return ax, bars
@@ -65,14 +58,14 @@ def generate_barplot(
     values,
     thresholds=None,
     stds=None,
-    title="",
+    title='',
     groups=None,
     mini=0.5,
     maxi=1,
     pval=0.01,
     width=0.9,
     autolabel=False,
-    colors=list(sns.color_palette("deep")),
+    colors=list(sns.color_palette('deep')),
 ):
     """Generates a barplot for groups of data.
 
@@ -115,26 +108,12 @@ def generate_barplot(
         n_groups = len(groups)
         bars = []
         for i in range(n_groups):
-            ax, bars = _simple_barplot(
-                ax,
-                bars,
-                values[i],
-                stds[i],
-                thresholds[i],
-                pval,
-                width,
-                colors,
-                len(bars) + i,
-            )
+            ax, bars = _simple_barplot(ax, bars, values[i], stds[i], thresholds[i], pval, width, colors, len(bars) + i)
 
         ax.set_xticklabels(groups)
-        ax.set_xticks(
-            [ceil(n_labels / 2) + i * (1 + n_labels) for i in range(len(groups))]
-        )
+        ax.set_xticks([ceil(n_labels / 2) + i * (1 + n_labels) for i in range(len(groups))])
     else:
-        ax, bars = _simple_barplot(
-            ax, [], values, stds, thresholds, pval, width, colors, offset=0
-        )
+        ax, bars = _simple_barplot(ax, [], values, stds, thresholds, pval, width, colors, offset=0)
         ax.set_xticklabels([0] + labels)
 
     if autolabel:
@@ -144,46 +123,36 @@ def generate_barplot(
     ax.set_ylabel(ylabel)
     ax.set_ylim(bottom=mini, top=maxi)
     ax.legend(bars, labels, fancybox=False, shadow=False)
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
+    ax.spines['top'].set_visible(False)
+    ax.spines['right'].set_visible(False)
 
     return ax
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     RESOLUTION = 300
 
     # Data creation
-    ylabel = "Random"
+    ylabel = 'Random'
     values = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
     thresholds = [[0.5, 1, 1.5], [1.5, 2, 2.5], [2.5, 3, 3.5]]
-    labels = ["A", "B", "C"]
-    groups = ["Group1", "Group2", "Group3"]
+    labels = ['A', 'B', 'C']
+    groups = ['Group1', 'Group2', 'Group3']
     stds = [[0.1, 0.3, 0.5], [0.3, 0.3, 0.1], [0.4, 0.3, 0.2]]
     pval = 0.0001
 
     # Create the barplot
-    generate_barplot(
-        ylabel,
-        labels,
-        values,
-        thresholds,
-        stds=stds,
-        groups=groups,
-        pval=pval,
-        mini=0,
-        maxi=10,
-    )
+    generate_barplot(ylabel, labels, values, thresholds, stds=stds, groups=groups, pval=pval, mini=0, maxi=10)
 
     # Saving the barplot
-    file_name = f"test1.png"
+    file_name = f'test1.png'
     plt.savefig(file_name, dpi=RESOLUTION)
     plt.close()
 
     # Data creation
-    ylabel = "Random"
+    ylabel = 'Random'
     values = [1, 2, 3, 4, 5, 6]
-    labels = ["A", "B", "C", "a", "b", "c"]
+    labels = ['A', 'B', 'C', 'a', 'b', 'c']
     thresholds = [0.5, 1, 1.5, 1.5, 2, 2.5]
     pval = 0.0001
 
@@ -191,6 +160,6 @@ if __name__ == "__main__":
     generate_barplot(ylabel, labels, values, thresholds, pval=pval, mini=0, maxi=7)
 
     # Saving the barplot
-    file_name = f"test2.png"
+    file_name = f'test2.png'
     plt.savefig(file_name, dpi=RESOLUTION)
     plt.close()

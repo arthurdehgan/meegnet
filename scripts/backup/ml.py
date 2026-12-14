@@ -45,17 +45,13 @@ def load_freq_data(dataframe, path=DATA_PATH):
     i = 0
     mag_index = [i for i in range(typ, 306, 3)]
     for row in dataframe[: int(len(dataframe))].iterrows():
-        sub = row[1]["Observations"]
+        sub = row[1]['Observations']
         # lab = row[1]["gender_code"]
-        sub_data = sp.stats.zscore(
-            extract_bands(np.load(path + "{}_rest_psd.npy".format(sub)))
-        )
+        sub_data = sp.stats.zscore(extract_bands(np.load(path + '{}_rest_psd.npy'.format(sub))))
         # sub_data = np.load(path + "{}_rest_psd.npy".format(sub))
         # sub_data = sub_data - sub_data.mean(axis=0)[None, :]
         try:
-            sub_data2 = sp.stats.zscore(
-                extract_bands(np.load(path + "{}_task_psd.npy".format(sub)))
-            )
+            sub_data2 = sp.stats.zscore(extract_bands(np.load(path + '{}_task_psd.npy'.format(sub))))
             # sub_data2 = np.load(path + "{}_task_psd.npy".format(sub))
             # sub_data2 = sub_data2 - sub_data2.mean(axis=0)[None, :]
         except:
@@ -72,7 +68,7 @@ def load_freq_data(dataframe, path=DATA_PATH):
     return np.array(X), np.array(y)
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     # from sklearn.datasets import load_breast_cancer
 
     # data = load_breast_cancer()
@@ -82,7 +78,7 @@ if __name__ == "__main__":
     # X_test_og, y_test = X[60:], y[60:]
     # X_og, y = X[:60], y[:60]
 
-    data_df = SUB_DF[["Observations", "gender_code"]]
+    data_df = SUB_DF[['Observations', 'gender_code']]
     idx = np.random.RandomState(0).permutation(range(len(data_df)))
     data_df = data_df.iloc[idx]
     n_train_subs = int(0.6 * len(data_df))
@@ -104,10 +100,7 @@ if __name__ == "__main__":
 
     all_scores = []
     # for C in [0.1, 1.0, 10.0, 100.0]:
-    param_distributions = {
-        "C": sp.stats.expon(scale=10),
-        "gamma": sp.stats.expon(scale=0.1),
-    }
+    param_distributions = {'C': sp.stats.expon(scale=10), 'gamma': sp.stats.expon(scale=0.1)}
     for elec in range(N_ELEC):
         # X = X_og
         # X_test = X_test_og
@@ -118,12 +111,7 @@ if __name__ == "__main__":
         #     X_test = X_test[..., None]
 
         randsearch = RandomizedSearchCV(
-            SVC(),
-            param_distributions=param_distributions,
-            n_iter=150,
-            cv=cv,
-            random_state=420,
-            n_jobs=-1,
+            SVC(), param_distributions=param_distributions, n_iter=150, cv=cv, random_state=420, n_jobs=-1
         )
         randsearch.fit(X, y)
         param = randsearch.best_params_
@@ -132,9 +120,9 @@ if __name__ == "__main__":
         test = np.mean(cross_val_score(clf, X_test, y_test, cv=cv, n_jobs=-1))
 
         print(train, test, param)
-        np.save(SAVE_PATH + f"SVM_train_scores_elec{elec}", train)
-        np.save(SAVE_PATH + f"SVM_test_scores_elec{elec}", test)
-        np.save(SAVE_PATH + f"SVM_params_elec{elec}", param)
+        np.save(SAVE_PATH + f'SVM_train_scores_elec{elec}', train)
+        np.save(SAVE_PATH + f'SVM_test_scores_elec{elec}', test)
+        np.save(SAVE_PATH + f'SVM_params_elec{elec}', param)
 
     # all_scores = np.asarray(all_scores)
     # final = all_scores[np.argmax(np.max(all_scores, axis=0))]

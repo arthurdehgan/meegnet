@@ -10,15 +10,15 @@ from meegnet.utils import string_to_int
 class TestStringToInt(unittest.TestCase):
     def test_string_to_int_with_unique_labels(self):
         # Test with unique labels inferred from the array
-        array = ["cat", "dog", "cat", "bird"]
+        array = ['cat', 'dog', 'cat', 'bird']
         int_array, labels = string_to_int(array)
         self.assertTrue(np.array_equal(int_array, [1, 2, 1, 0]))
-        self.assertEqual(labels.tolist(), ["bird", "cat", "dog"])
+        self.assertEqual(labels.tolist(), ['bird', 'cat', 'dog'])
 
     def test_string_to_int_with_predefined_labels(self):
         # Test with predefined target labels
-        array = ["cat", "dog", "cat", "bird"]
-        target_labels = ["dog", "cat", "bird"]
+        array = ['cat', 'dog', 'cat', 'bird']
+        target_labels = ['dog', 'cat', 'bird']
         int_array, labels = string_to_int(array, target_labels=target_labels)
         self.assertTrue(np.array_equal(int_array, [1, 0, 1, 2]))
         self.assertEqual(labels, target_labels)
@@ -28,22 +28,22 @@ class TestStringToInt(unittest.TestCase):
         array = []
         with self.assertRaises(ValueError) as context:
             string_to_int(array)
-        self.assertEqual(str(context.exception), "Input array is empty.")
+        self.assertEqual(str(context.exception), 'Input array is empty.')
 
     def test_string_to_int_duplicate_target_labels(self):
         # Test with duplicate target labels
-        array = ["cat", "dog", "cat", "bird"]
-        target_labels = ["dog", "cat", "cat"]
+        array = ['cat', 'dog', 'cat', 'bird']
+        target_labels = ['dog', 'cat', 'cat']
         with self.assertRaises(ValueError) as context:
             string_to_int(array, target_labels=target_labels)
-        self.assertEqual(str(context.exception), "`target_labels` must contain unique values.")
+        self.assertEqual(str(context.exception), '`target_labels` must contain unique values.')
 
     def test_string_to_int_with_numpy_array(self):
         # Test with a numpy array as input
-        array = np.array(["cat", "dog", "cat", "bird"])
+        array = np.array(['cat', 'dog', 'cat', 'bird'])
         int_array, labels = string_to_int(array)
         self.assertTrue(np.array_equal(int_array, [1, 2, 1, 0]))
-        self.assertEqual(labels.tolist(), ["bird", "cat", "dog"])
+        self.assertEqual(labels.tolist(), ['bird', 'cat', 'dog'])
 
 
 class TestStratifiedSampling(unittest.TestCase):
@@ -57,9 +57,7 @@ class TestStratifiedSampling(unittest.TestCase):
 
     def test_stratified_sampling_with_groups(self):
         # Test stratified sampling for a specific group
-        sampled_indices = stratified_sampling(
-            self.data, self.targets, n_samples=20, subject=0, groups=self.groups
-        )
+        sampled_indices = stratified_sampling(self.data, self.targets, n_samples=20, subject=0, groups=self.groups)
         sampled_targets = self.targets[sampled_indices]
 
         # Check that the number of samples is correct
@@ -67,9 +65,7 @@ class TestStratifiedSampling(unittest.TestCase):
 
         # Check that the class distribution is stratified
         unique, counts = torch.unique(sampled_targets, return_counts=True)
-        self.assertTrue(
-            torch.allclose(counts.float() / counts.sum(), torch.tensor([0.5, 0.5]))
-        )
+        self.assertTrue(torch.allclose(counts.float() / counts.sum(), torch.tensor([0.5, 0.5])))
 
     def test_stratified_sampling_without_groups(self):
         # Test stratified sampling without specifying groups
@@ -81,9 +77,7 @@ class TestStratifiedSampling(unittest.TestCase):
 
         # Check that the class distribution is stratified
         unique, counts = torch.unique(sampled_targets, return_counts=True)
-        self.assertTrue(
-            torch.allclose(counts.float() / counts.sum(), torch.tensor([0.5, 0.5]))
-        )
+        self.assertTrue(torch.allclose(counts.float() / counts.sum(), torch.tensor([0.5, 0.5])))
 
     def test_invalid_inputs(self):
         # Test invalid inputs
@@ -117,7 +111,7 @@ class TestComputePSD(unittest.TestCase):
         # Create mock data with shape (n_channels, n_samples)
         data = np.random.rand(3, 500)  # 3 channels, 500 samples
         fs = 250  # Sampling frequency
-        result = compute_psd(data, fs, option="multitaper")
+        result = compute_psd(data, fs, option='multitaper')
 
         # Check the output shape
         self.assertEqual(result.shape, (3, 7))  # 7 frequency bands
@@ -126,7 +120,7 @@ class TestComputePSD(unittest.TestCase):
         # Create mock data with shape (n_channels, n_samples)
         data = np.random.rand(3, 500)  # 3 channels, 500 samples
         fs = 250  # Sampling frequency
-        result = compute_psd(data, fs, option="welch")
+        result = compute_psd(data, fs, option='welch')
 
         # Check the output shape
         self.assertEqual(result.shape, (3, 7))  # 7 frequency bands
@@ -138,8 +132,8 @@ class TestComputePSD(unittest.TestCase):
 
         # Check that an invalid option raises an error
         with self.assertRaises(Exception):
-            compute_psd(data, fs, option="invalid_option")
+            compute_psd(data, fs, option='invalid_option')
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     unittest.main()

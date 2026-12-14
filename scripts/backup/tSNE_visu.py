@@ -13,15 +13,12 @@ from utils import load_checkpoint
 from network import FullNet
 
 
-if __name__ == "__main__":
-
+if __name__ == '__main__':
     ###########
     # PARSING #
     ###########
 
-    parser.add_argument(
-        "-f", "--filters", default=8, type=int, help="The size of the first convolution"
-    )
+    parser.add_argument('-f', '--filters', default=8, type=int, help='The size of the first convolution')
 
     args = parser.parse_args()
     data_path = args.path
@@ -50,33 +47,29 @@ if __name__ == "__main__":
     # PARSER CHECKS #
     #################
 
-    assert data_path is not None, "Empty data_path argument!"
-    assert save_path is not None, "Empty save_path argument!"
-    if not data_path.endswith("/"):
-        data_path += "/"
-    if not save_path.endswith("/"):
-        save_path += "/"
+    assert data_path is not None, 'Empty data_path argument!'
+    assert save_path is not None, 'Empty save_path argument!'
+    if not data_path.endswith('/'):
+        data_path += '/'
+    if not save_path.endswith('/'):
+        save_path += '/'
 
     ################
     # Starting log #
     ################
 
-    net_name = f"{model_name}_{ch_type}_dropout{dropout}_filter{filters}_nchan{nchan}_lin{linear}"
+    net_name = f'{model_name}_{ch_type}_dropout{dropout}_filter{filters}_nchan{nchan}_lin{linear}'
 
     if log:
         logging.basicConfig(
-            filename=save_path + f"tSNE_{net_name}.log",
-            filemode="a",
+            filename=save_path + f'tSNE_{net_name}.log',
+            filemode='a',
             level=logging.DEBUG,
-            format="%(asctime)s %(message)s",
-            datefmt="%m/%d/%Y %I:%M:%S %p",
+            format='%(asctime)s %(message)s',
+            datefmt='%m/%d/%Y %I:%M:%S %p',
         )
     else:
-        logging.basicConfig(
-            level=logging.DEBUG,
-            format="%(asctime)s %(message)s",
-            datefmt="%m/%d/%Y %I:%M:%S %p",
-        )
+        logging.basicConfig(level=logging.DEBUG, format='%(asctime)s %(message)s', datefmt='%m/%d/%Y %I:%M:%S %p')
 
     #######################
     # Torchsummary checks #
@@ -86,7 +79,7 @@ if __name__ == "__main__":
     try:
         from torchsummary import summary
     except:
-        logging.warning("Warning: Error loading torchsummary")
+        logging.warning('Warning: Error loading torchsummary')
         torchsum = False
 
     #####################
@@ -94,31 +87,31 @@ if __name__ == "__main__":
     #####################
 
     if torch.cuda.is_available():
-        device = "cuda"
+        device = 'cuda'
     else:
-        logging.warning("Warning: gpu device not available")
-        device = "cpu"
+        logging.warning('Warning: gpu device not available')
+        device = 'cpu'
 
     ##############
     # data types #
     ##############
 
-    if ch_type == "MAG":
+    if ch_type == 'MAG':
         n_channels = 102
-    elif ch_type == "GRAD":
+    elif ch_type == 'GRAD':
         n_channels = 204
-    elif ch_type == "ALL":
+    elif ch_type == 'ALL':
         n_channels = 306
     else:
-        raise f"Error: invalid channel type: {ch_type}"
+        raise f'Error: invalid channel type: {ch_type}'
 
-    if features == "bins":
+    if features == 'bins':
         bands = False
         trial_length = 241
-    if features == "bands":
+    if features == 'bands':
         bands = False
         trial_length = 5
-    elif features == "temporal":
+    elif features == 'temporal':
         trial_length = TIME_TRIAL_LENGTH
 
     #####################
@@ -127,15 +120,7 @@ if __name__ == "__main__":
 
     input_size = (n_channels // 102, 102, trial_length)
 
-    net = FullNet(
-        net_name,
-        input_size,
-        filters,
-        nchan,
-        linear,
-        dropout,
-        dropout_option,
-    ).to(device)
+    net = FullNet(net_name, input_size, filters, nchan, linear, dropout, dropout_option).to(device)
 
     if torchsum:
         # logging.info(summary(net, input_size))
@@ -144,11 +129,11 @@ if __name__ == "__main__":
         logging.info(net)
 
     file_exists = False
-    if os.path.exists(save_path + f"tSNE_{net_name}.mat"):
-        logging.warning("tSNE map for this architecture already exists")
+    if os.path.exists(save_path + f'tSNE_{net_name}.mat'):
+        logging.warning('tSNE map for this architecture already exists')
         file_exists = True
 
-    if mode == "overwrite" or not file_exists:
+    if mode == 'overwrite' or not file_exists:
         # We create loaders and datasets (see dataloaders.py)
         _, validloader, _ = create_loaders(
             data_path,
@@ -164,7 +149,7 @@ if __name__ == "__main__":
             ages=ages,
         )
 
-        model_filepath = save_path + f"{net_name}.pt"
+        model_filepath = save_path + f'{net_name}.pt'
         logging.info(net.name)
 
         _, net_state, _ = load_checkpoint(model_filepath)
@@ -182,19 +167,17 @@ if __name__ == "__main__":
 
         targets = np.concatenate(targets, 0)
         X_emb = TSNE().fit_transform(np.concatenate(features))
-        savemat(
-            save_path + f"tSNE_{net_name}.mat", {"embedings": X_emb, "targets": targets}
-        )
+        savemat(save_path + f'tSNE_{net_name}.mat', {'embedings': X_emb, 'targets': targets})
 
-    elif mode == "continue":
-        dc = loadmat(save_path + f"tSNE_{net_name}.mat")
-        X_emb = dc["embedings"]
-        targets = dc["targets"].flatten()
+    elif mode == 'continue':
+        dc = loadmat(save_path + f'tSNE_{net_name}.mat')
+        X_emb = dc['embedings']
+        targets = dc['targets'].flatten()
 
     else:
-        logging.warning("mode argument is not correct for this function. Exiting...")
+        logging.warning('mode argument is not correct for this function. Exiting...')
         sys.exit()
 
-    sns.set(rc={"figure.figsize": (11.7, 8.27)})
-    plot = sns.scatterplot(X_emb[:, 0], X_emb[:, 1], hue=targets, legend="full")
-    plot.figure.savefig(save_path + f"tSNE_{net_name}.png")
+    sns.set(rc={'figure.figsize': (11.7, 8.27)})
+    plot = sns.scatterplot(X_emb[:, 0], X_emb[:, 1], hue=targets, legend='full')
+    plot.figure.savefig(save_path + f'tSNE_{net_name}.png')

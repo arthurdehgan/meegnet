@@ -1,7 +1,11 @@
 line-length = 120
+indent-width = 4
+
+[lint]
+extend-select = ["W191"]
 
 [format]
 quote-style = "single"
-indent-style = "tab"
+indent-style = "space"
 docstring-code-format = true
 skip-magic-trailing-comma = true

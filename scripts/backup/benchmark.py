@@ -20,6 +20,7 @@ ACTUALLY MAYBE PUT ALL THE CHANGES IN CNN.PY RENAME IT AND CALL IT A DAY: We jus
     - added a loop for all the benchmarks to run.
 
 """
+
 import os
 import logging
 import numpy as np
@@ -41,54 +42,52 @@ DEVICE = cuda_check()
 def do_crossval(folds, datasets, net_option, args):
     cv = []
     for fold in range(folds):
-        logging.info(f"Training model for fold {fold+1}/{folds}:")
+        logging.info(f'Training model for fold {fold + 1}/{folds}:')
         results = train_evaluate(fold=fold, args=args)
-        logging.info(f"Finished training for fold {fold+1}/{folds}:")
-        logging.info(
-            f"loss: {results['loss_score']} // accuracy: {results['acc_score']}"
-        )
-        logging.info(f"best epoch: {results['best_epoch']}/{results['n_epochs']}\n")
-        cv.append(results["acc_score"])
+        logging.info(f'Finished training for fold {fold + 1}/{folds}:')
+        logging.info(f'loss: {results["loss_score"]} // accuracy: {results["acc_score"]}')
+        logging.info(f'best epoch: {results["best_epoch"]}/{results["n_epochs"]}\n')
+        cv.append(results['acc_score'])
     return cv
 
 
 def train_evaluate(fold, datasets, net_option, args):
-    suffixes = ""
+    suffixes = ''
     if args.batchnorm:
-        suffixes += "_BN"
+        suffixes += '_BN'
     if args.maxpool != 0:
-        suffixes += f"_maxpool{args.maxpool}"
+        suffixes += f'_maxpool{args.maxpool}'
 
     # TODO maybe use a dictionnary in order to store these values or use switch case
-    if args.feature == "bins":
+    if args.feature == 'bins':
         trial_length = 241
-    elif args.feature == "bands":
+    elif args.feature == 'bands':
         trial_length = 5
-    elif args.feature == "temporal":
+    elif args.feature == 'temporal':
         trial_length = TIME_TRIAL_LENGTH
-    elif args.feature == "cov":
+    elif args.feature == 'cov':
         # TODO
         pass
-    elif args.feature == "cosp":
+    elif args.feature == 'cosp':
         # TODO
         pass
 
-    if args.sensors == "MAG":
+    if args.sensors == 'MAG':
         n_channels = 102
         chan_index = [0]
-    elif args.sensors == "GRAD":
+    elif args.sensors == 'GRAD':
         n_channels = 204
         chan_index = [1, 2]
-    elif args.sensors == "ALL":
+    elif args.sensors == 'ALL':
         n_channels = 306
         chan_index = [0, 1, 2]
 
     input_size = (n_channels // 102, 102, trial_length)
 
-    if args.mode == "overwrite":
+    if args.mode == 'overwrite':
         save = True
         load = False
-    elif args.mode in ("continue", "evaluate"):
+    elif args.mode in ('continue', 'evaluate'):
         save = True
         load = True
     else:
@@ -96,11 +95,11 @@ def train_evaluate(fold, datasets, net_option, args):
         load = False
 
     # TODO change dropout to be different than a float value maybe use a , or just convert .5 to 50%
-    name = f"{args.model_name}_{args.seed}_fold{fold+1}_{args.sensors}_dropout{args.dropout}_filter{args.filters}_nchan{args.nchan}_lin{args.linear}_depth{args.hlayers}"
+    name = f'{args.model_name}_{args.seed}_fold{fold + 1}_{args.sensors}_dropout{args.dropout}_filter{args.filters}_nchan{args.nchan}_lin{args.linear}_depth{args.hlayers}'
     name += suffixes
 
     net = create_net(net_option, name, input_size, n_outputs, args)
-    model_filepath = save_path + net.name + ".pt"
+    model_filepath = save_path + net.name + '.pt'
 
     logging.info(net.name)
     if torchsum:
@@ -110,21 +109,13 @@ def train_evaluate(fold, datasets, net_option, args):
 
     # Create dataset splits for the current fold of the cross-val
     train_dataset = ConcatDataset(datasets[:fold] + datasets[fold + 1 :])
-    trainloader = create_loader(
-        train_dataset,
-        batch_size=args.batch_size,
-        num_workers=args.num_workers,
-        shuffle=True,
-    )
+    trainloader = create_loader(train_dataset, batch_size=args.batch_size, num_workers=args.num_workers, shuffle=True)
     validloader = create_loader(
-        datasets[fold],
-        batch_size=int(len(datasets[fold]) / 4),
-        num_workers=args.num_workers,
-        shuffle=True,
+        datasets[fold], batch_size=int(len(datasets[fold]) / 4), num_workers=args.num_workers, shuffle=True
     )
 
     # TODO update modes and check if we can add testing to this script or needs another one
-    if args.mode != "evaluate":
+    if args.mode != 'evaluate':
         train(
             net,
             trainloader,
@@ -144,27 +135,21 @@ def train_evaluate(fold, datasets, net_option, args):
             _, net_state, _ = load_checkpoint(model_filepath)
             net.load_state_dict(net_state)
         else:
-            logging.warning(
-                f"Error: Can't evaluate model {model_filepath}, file not found."
-            )
+            logging.warning(f"Error: Can't evaluate model {model_filepath}, file not found.")
 
-    results = loadmat(model_filepath[:-2] + "mat")
+    results = loadmat(model_filepath[:-2] + 'mat')
     return results
 
 
 def create_net(net_option, name, input_size, n_outputs, args):
-    if net_option == "MLP":
+    if net_option == 'MLP':
         return MLP(
             name=name,
             input_size=input_size,
             n_outputs=n_outputs,
-            hparams={
-                "mlp_width": args.linear,
-                "mlp_depth": args.hlayers,
-                "mlp_dropout": args.dropout,
-            },
+            hparams={'mlp_width': args.linear, 'mlp_depth': args.hlayers, 'mlp_dropout': args.dropout},
         ).to(DEVICE)
-    elif net_option == "custom_net":
+    elif net_option == 'custom_net':
         return FullNet(
             name,
             input_size,
@@ -178,47 +163,30 @@ def create_net(net_option, name, input_size, n_outputs, args):
             args.batchnorm,
             args.maxpool,
         ).to(DEVICE)
-    elif net_option == "VGG":
-        return VGG16_NET(
-            name,
-            input_size,
-            n_outputs,
-        ).to(DEVICE)
-    elif net_option == "EEGNet":
-        return EEGNet(
-            name,
-            input_size,
-            n_outputs,
-        ).to(DEVICE)
-    elif net_option == "vanPutNet":
-        return vanPutNet(
-            name,
-            input_size,
-            n_outputs,
-        ).to(DEVICE)
+    elif net_option == 'VGG':
+        return VGG16_NET(name, input_size, n_outputs).to(DEVICE)
+    elif net_option == 'EEGNet':
+        return EEGNet(name, input_size, n_outputs).to(DEVICE)
+    elif net_option == 'vanPutNet':
+        return vanPutNet(name, input_size, n_outputs).to(DEVICE)
 
 
-if __name__ == "__main__":
-
+if __name__ == '__main__':
     ###########
     # PARSING #
     ###########
 
     args = parser.parse_args()
     data_path = args.path
-    if not data_path.endswith("/"):
-        data_path += "/"
+    if not data_path.endswith('/'):
+        data_path += '/'
     save_path = args.save
-    if not save_path.endswith("/"):
-        save_path += "/"
+    if not save_path.endswith('/'):
+        save_path += '/'
     fold = None if args.fold is None else int(args.fold)
-    assert not (
-        args.eventclf and args.subclf
-    ), "Please choose only one type of classification"
+    assert not (args.eventclf and args.subclf), 'Please choose only one type of classification'
     if args.eventclf:
-        assert (
-            args.dattype == "passive"
-        ), "dattype must be set to passive in order to run eventclf"
+        assert args.dattype == 'passive', 'dattype must be set to passive in order to run eventclf'
     ages = (args.age_min, args.age_max)
 
     ################
@@ -227,18 +195,14 @@ if __name__ == "__main__":
 
     if args.log:
         logging.basicConfig(
-            filename=save_path + args.model_name + ".log",
-            filemode="a",
+            filename=save_path + args.model_name + '.log',
+            filemode='a',
             level=logging.INFO,
-            format="%(asctime)s %(message)s",
-            datefmt="%m/%d/%Y %I:%M:%S %p",
+            format='%(asctime)s %(message)s',
+            datefmt='%m/%d/%Y %I:%M:%S %p',
         )
     else:
-        logging.basicConfig(
-            level=logging.INFO,
-            format="%(asctime)s %(message)s",
-            datefmt="%m/%d/%Y %I:%M:%S %p",
-        )
+        logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s', datefmt='%m/%d/%Y %I:%M:%S %p')
 
     #######################
     # Torchsummary checks #
@@ -248,7 +212,7 @@ if __name__ == "__main__":
     try:
         from torchsummary import summary
     except:  # TODO catch importError
-        logging.warning("Warning: Error loading torchsummary")
+        logging.warning('Warning: Error loading torchsummary')
         torchsum = False
 
     #######################
@@ -257,10 +221,10 @@ if __name__ == "__main__":
 
     if args.debug:
         logging.getLogger().setLevel(logging.DEBUG)
-        logging.debug("ENTERING DEBUG MODE")
+        logging.debug('ENTERING DEBUG MODE')
         # args.max_subj = 20
         args.dropout = 0.5
-        args.dropout_option = "same"
+        args.dropout_option = 'same'
         args.patience = 1
 
     ################
@@ -303,14 +267,14 @@ if __name__ == "__main__":
     # Training #
     ############
 
-    for net_option in ["VGG16_NET", "EEGNet", "vanPutNet", "CustomNet"]:
+    for net_option in ['VGG16_NET', 'EEGNet', 'vanPutNet', 'CustomNet']:
         if args.crossval:
             folds = 5 if args.testsplit is None else 4
             cv = do_crossval(folds, datasets, args)
-            logging.info(f"\nAverage accuracy: {np.mean(cv)}")
+            logging.info(f'\nAverage accuracy: {np.mean(cv)}')
 
         else:
             fold = 0 if fold is None else fold
-            logging.info("Training model:")
+            logging.info('Training model:')
             train_evaluate(fold, datasets, net_option=net_option, args=args)
-            logging.info("Evaluating model:")
+            logging.info('Evaluating model:')

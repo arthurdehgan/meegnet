@@ -5,7 +5,7 @@ import seaborn as sns
 from scipy.io import loadmat
 from meegnet.parsing import parser
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     """
     - Lister tous les mat files
     - Lister les log files
@@ -21,24 +21,20 @@ if __name__ == "__main__":
     found = []
     not_computed = []
     dico = {}
-    for file in os.listdir("../models/"):
-        if file.startswith("sub_RS") and file.endswith(".mat") and "fold1" in file:
+    for file in os.listdir('../models/'):
+        if file.startswith('sub_RS') and file.endswith('.mat') and 'fold1' in file:
             try:
                 sc = 0
                 for i in range(N_FOLDS):
-                    name = (
-                        "_".join(file.split("_")[:4])
-                        + f"_fold{i+1}_"
-                        + "_".join(file.split("_")[5:])
-                    )
+                    name = '_'.join(file.split('_')[:4]) + f'_fold{i + 1}_' + '_'.join(file.split('_')[5:])
                     try:
-                        sc += loadmat("../models/" + name)["acc_score"] / (N_FOLDS)
+                        sc += loadmat('../models/' + name)['acc_score'] / (N_FOLDS)
                     except:
-                        print("got some problem with " + name)
-                found.append("_".join(file.split("_")[:4]))
+                        print('got some problem with ' + name)
+                found.append('_'.join(file.split('_')[:4]))
                 dico[file] = sc
             except OSError:
-                not_computed.append("_".join(file.split("_")[:4]))
+                not_computed.append('_'.join(file.split('_')[:4]))
 
     l = [(v, k) for k, v in dico.items()]
     for v, k in sorted(l):
@@ -46,18 +42,12 @@ if __name__ == "__main__":
     print()
 
     seed_archi_list = defaultdict(int)
-    for file in os.listdir("../models/"):
-        if file.startswith("sub_RDS") and "fold1" in file and file.endswith(".mat"):
+    for file in os.listdir('../models/'):
+        if file.startswith('sub_RDS') and 'fold1' in file and file.endswith('.mat'):
             for i in range(N_FOLDS):
-                name = (
-                    "_".join(file.split("_")[:4])
-                    + f"_fold{i}_"
-                    + "_".join(file.split("_")[5:])
-                )
+                name = '_'.join(file.split('_')[:4]) + f'_fold{i}_' + '_'.join(file.split('_')[5:])
                 try:
-                    seed_archi_list[file] += (
-                        loadmat("../models/" + name)["acc_score"] / N_FOLDS
-                    )
+                    seed_archi_list[file] += loadmat('../models/' + name)['acc_score'] / N_FOLDS
                 except OSError:
                     continue
 

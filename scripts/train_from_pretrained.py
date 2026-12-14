@@ -21,15 +21,15 @@ if __name__ == '__main__':
     save_config(vars(args), args.config)
 
     if not args.data_path:
-        parser.error("--data-path is required")
+        parser.error('--data-path is required')
 
     # script_path = os.getcwd()
     # config_path = os.path.join(script_path, "../default_values.ini")
-    config_path = "/home/kikuko/meegnet/default_values.ini"
+    config_path = '/home/kikuko/meegnet/default_values.ini'
     default_values = configparser.ConfigParser()
-    assert os.path.exists(config_path), "default_values.ini not found"
+    assert os.path.exists(config_path), 'default_values.ini not found'
     default_values.read(config_path)
-    default_values = default_values["config"]
+    default_values = default_values['config']
 
     fold = None if args.fold == -1 else int(args.fold)
 
@@ -85,15 +85,19 @@ if __name__ == '__main__':
     ### LOADING MODEL ###
     #####################
 
-    model_path = "/scratch/kikuko/data/mixed_audit/mixed_audit_meegnet_42_ALL_551.pt"
+    model_path = '/scratch/kikuko/data/mixed_audit/mixed_audit_meegnet_42_ALL_551.pt'
     LOG.info('Loading existing model:')
 
     my_model = Model(
-        name, args.net_option, input_size, n_outputs, learning_rate=args.lr,
-        save_path=os.path.join(args.save_path, args.model_name)
+        name,
+        args.net_option,
+        input_size,
+        n_outputs,
+        learning_rate=args.lr,
+        save_path=os.path.join(args.save_path, args.model_name),
     )
     my_model.load(model_path)
-    
+
     ######################
     ### TRAINING MODEL ###
     ######################
@@ -111,4 +115,3 @@ if __name__ == '__main__':
     # evaluate(fold, datasets, args.net_option, args=args)
     # fold kept for BC: Model.test now evaluates the subject holdout from preload.
     my_model.test(dataset)
-

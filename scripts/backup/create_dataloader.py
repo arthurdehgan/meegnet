@@ -9,15 +9,15 @@ def create_sub_info_timestamps(dataframe, dpath=DATA_PATH):
     k = 0
     data = []
     for row in dataframe.iterrows():
-        print(f"loading subject {k+1}/{len(dataframe)}", end="\r")
-        sub, lab = row[1]["participant_id"], row[1]["sex"]
+        print(f'loading subject {k + 1}/{len(dataframe)}', end='\r')
+        sub, lab = row[1]['participant_id'], row[1]['sex']
         try:
             # On prend les donnees ds200 (downsampled 200Hz), voir params.py
             # On prend uniquement l'electrode 0 vu qu' on va juste compter, ce sera plus rapide.
-            sub_data = np.load(dpath + f"{sub}_ICA_transdef_mfds200.npy")[0]
+            sub_data = np.load(dpath + f'{sub}_ICA_transdef_mfds200.npy')[0]
         except:
             # si les donnees sont corrompues, on affiche le sujet et on passe au suivant.
-            print("\nThere was a problem loading subject ", sub)
+            print('\nThere was a problem loading subject ', sub)
             continue
 
         for i in range(OFFSET, sub_data.shape[-1], TIME_TRIAL_LENGTH):
@@ -28,7 +28,7 @@ def create_sub_info_timestamps(dataframe, dpath=DATA_PATH):
     return pd.DataFrame(data)
 
 
-if __name__ == "__main__":
-    data_df = SUB_DF[["participant_id", "sex"]]
+if __name__ == '__main__':
+    data_df = SUB_DF[['participant_id', 'sex']]
     infos = create_sub_info_timestamps(data_df)
-    infos.to_csv("trials_df.csv")
+    infos.to_csv('trials_df.csv')

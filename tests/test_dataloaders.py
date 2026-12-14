@@ -5,13 +5,7 @@ import torch
 import numpy as np
 import pandas as pd
 from torch.utils.data import Dataset
-from meegnet.dataloaders import (
-    _InfiniteSampler,
-    InfiniteDataLoader,
-    EpochedDataset,
-    ContinuousDataset,
-    _split_holdout,
-)
+from meegnet.dataloaders import _InfiniteSampler, InfiniteDataLoader, EpochedDataset, ContinuousDataset, _split_holdout
 
 
 class MockDataset(Dataset):
@@ -78,18 +72,14 @@ class TestContinuousDataset(unittest.TestCase):
         self.groups = np.random.randint(0, 5, size=100)  # 5 groups
 
     def test_continuous_dataset_initialization(self):
-        dataset = ContinuousDataset(
-            window=2, overlap=0.5, sfreq=500, n_subjects=5, n_samples=50
-        )
+        dataset = ContinuousDataset(window=2, overlap=0.5, sfreq=500, n_subjects=5, n_samples=50)
         dataset.set_data(self.data, self.targets, self.groups)
 
         self.assertEqual(len(dataset), 100)
         self.assertEqual(len(dataset.subject_list), 5)
 
     def test_continuous_dataset_windowing(self):
-        dataset = ContinuousDataset(
-            window=2, overlap=0.5, sfreq=500, n_subjects=5, n_samples=50
-        )
+        dataset = ContinuousDataset(window=2, overlap=0.5, sfreq=500, n_subjects=5, n_samples=50)
         dataset.set_data(self.data, self.targets, self.groups)
 
         # Check that the windowing works correctly
@@ -99,7 +89,7 @@ class TestContinuousDataset(unittest.TestCase):
 
 class TestSplitHoldout(unittest.TestCase):
     def _make_df(self, n=30):
-        return pd.DataFrame({"sub": [f"sub{i:03d}" for i in range(n)], "label": ["aud"] * n})
+        return pd.DataFrame({'sub': [f'sub{i:03d}' for i in range(n)], 'label': ['aud'] * n})
 
     def test_holdout_deterministic(self):
         df = self._make_df()
@@ -117,7 +107,7 @@ class TestSplitHoldout(unittest.TestCase):
     def test_holdout_disjoint_and_covers_pool(self):
         df = self._make_df(50)
         test, pool = _split_holdout(df, 0.1, 42)
-        self.assertEqual(set(test["sub"]) & set(pool["sub"]), set())
+        self.assertEqual(set(test['sub']) & set(pool['sub']), set())
         self.assertEqual(len(test) + len(pool), len(df))
 
     def test_holdout_zero_is_noop(self):
@@ -132,7 +122,7 @@ class TestSplitHoldout(unittest.TestCase):
         df = self._make_df(100)
         test, pool = _split_holdout(df, 0.1, 42)
         cut_pool = pool.sample(frac=1, random_state=42).reset_index(drop=True)[:25]
-        self.assertEqual(set(test["sub"]) & set(cut_pool["sub"]), set())
+        self.assertEqual(set(test['sub']) & set(cut_pool['sub']), set())
 
 
 class TestSplitDataCV(unittest.TestCase):
@@ -300,57 +290,51 @@ class TestStratifiedHoldout(unittest.TestCase):
     """Stratified holdout via sklearn StratifiedGroupKFold (lso=True, parseable labels)."""
 
     def test_scalar_labels_proportional(self):
-        df = pd.DataFrame(
-            {"sub": [f"s{i:03d}" for i in range(130)], "label": ["a"] * 100 + ["b"] * 30}
-        )
-        test, pool = _split_holdout(df, 0.1, 42, target_col="label")
+        df = pd.DataFrame({'sub': [f's{i:03d}' for i in range(130)], 'label': ['a'] * 100 + ['b'] * 30})
+        test, pool = _split_holdout(df, 0.1, 42, target_col='label')
         self.assertEqual(len(test), 13)
-        counts = test["label"].value_counts()
-        self.assertEqual(counts["a"], 10)
-        self.assertEqual(counts["b"], 3)
-        self.assertEqual(set(test["sub"]) & set(pool["sub"]), set())
+        counts = test['label'].value_counts()
+        self.assertEqual(counts['a'], 10)
+        self.assertEqual(counts['b'], 3)
+        self.assertEqual(set(test['sub']) & set(pool['sub']), set())
         self.assertEqual(len(test) + len(pool), 130)
 
     def test_list_labels_keep_subjects_whole(self):
         # eventclf-style: per-trial label lists, subjects internally balanced
-        rows = [{"sub": f"sub{i:03d}", "label": str(["visual", "auditory"] * 10)} for i in range(20)]
+        rows = [{'sub': f'sub{i:03d}', 'label': str(['visual', 'auditory'] * 10)} for i in range(20)]
         df = pd.DataFrame(rows)
-        test, pool = _split_holdout(df, 0.1, 42, target_col="label")
+        test, pool = _split_holdout(df, 0.1, 42, target_col='label')
         self.assertEqual(len(test) + len(pool), 20)
         self.assertGreaterEqual(len(test), 1)
-        self.assertEqual(set(test["sub"]) & set(pool["sub"]), set())
+        self.assertEqual(set(test['sub']) & set(pool['sub']), set())
         # every held-out subject keeps all its trials and both classes
-        for label in test["label"]:
-            trials = label.strip("[]").split(", ")
+        for label in test['label']:
+            trials = label.strip('[]').split(', ')
             self.assertEqual(len(trials), 20)
 
     def test_fallback_on_singleton_classes(self):
-        df = pd.DataFrame(
-            {"sub": [f"s{i:03d}" for i in range(20)], "label": [f"s{i:03d}" for i in range(20)]}
-        )
-        test, pool = _split_holdout(df, 0.1, 42, target_col="label")
+        df = pd.DataFrame({'sub': [f's{i:03d}' for i in range(20)], 'label': [f's{i:03d}' for i in range(20)]})
+        test, pool = _split_holdout(df, 0.1, 42, target_col='label')
         # sklearn raises on singleton classes -> plain seeded slice fallback
         self.assertEqual(len(test), 2)
         self.assertEqual(len(test) + len(pool), 20)
 
     def test_fallback_on_unparseable_labels(self):
-        df = pd.DataFrame({"sub": [f"s{i:03d}" for i in range(20)], "label": ["[]"] * 20})
-        test, _ = _split_holdout(df, 0.1, 42, target_col="label")
+        df = pd.DataFrame({'sub': [f's{i:03d}' for i in range(20)], 'label': ['[]'] * 20})
+        test, _ = _split_holdout(df, 0.1, 42, target_col='label')
         self.assertEqual(len(test), 2)
 
     def test_deterministic_and_stable_under_pool_cut(self):
-        df = pd.DataFrame(
-            {"sub": [f"s{i:03d}" for i in range(100)], "label": ["a"] * 70 + ["b"] * 30}
-        )
-        test_a, pool_a = _split_holdout(df, 0.1, 42, target_col="label")
-        test_b, _ = _split_holdout(df, 0.1, 42, target_col="label")
+        df = pd.DataFrame({'sub': [f's{i:03d}' for i in range(100)], 'label': ['a'] * 70 + ['b'] * 30})
+        test_a, pool_a = _split_holdout(df, 0.1, 42, target_col='label')
+        test_b, _ = _split_holdout(df, 0.1, 42, target_col='label')
         pd.testing.assert_frame_equal(test_a, test_b)
         cut_pool = pool_a.sample(frac=1, random_state=42).reset_index(drop=True)[:25]
-        self.assertEqual(set(test_a["sub"]) & set(cut_pool["sub"]), set())
+        self.assertEqual(set(test_a['sub']) & set(cut_pool['sub']), set())
 
     def test_target_col_without_column_falls_back(self):
-        df = pd.DataFrame({"sub": [f"s{i:03d}" for i in range(20)], "label": ["a"] * 20})
-        test, _ = _split_holdout(df, 0.1, 42, target_col="sex")
+        df = pd.DataFrame({'sub': [f's{i:03d}' for i in range(20)], 'label': ['a'] * 20})
+        test, _ = _split_holdout(df, 0.1, 42, target_col='sex')
         self.assertEqual(len(test), 2)  # 'sex' not in columns -> random slice
 
 
@@ -494,8 +478,8 @@ class TestTargetColPrecedence(unittest.TestCase):
         os.makedirs(data_dir, exist_ok=True)
         with open(os.path.join(root, 'participants_info.csv'), 'w') as f:
             f.write('sub,label,event_labels\n')
-            f.write('sub01,SEX1,"[\'a\', \'b\', \'a\', \'b\']"\n')
-            f.write('sub02,SEX2,"[\'a\', \'b\', \'a\', \'b\']"\n')
+            f.write("sub01,SEX1,\"['a', 'b', 'a', 'b']\"\n")
+            f.write("sub02,SEX2,\"['a', 'b', 'a', 'b']\"\n")
         rng = np.random.RandomState(0)
         for sub in ('sub01', 'sub02'):
             np.save(os.path.join(data_dir, f'{sub}_epoched.npy'), rng.rand(n_trials, n_sensors, n_times))
@@ -531,5 +515,5 @@ class TestTargetColPrecedence(unittest.TestCase):
             self.assertEqual(list(dataset.target_labels), ['SEX1', 'SEX2'])
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     unittest.main()

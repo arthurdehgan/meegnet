@@ -14,11 +14,11 @@ from dataloaders import create_loaders
 from parser import parser
 
 parser.add_argument(
-    "-f",
-    "--filters",
+    '-f',
+    '--filters',
     type=tuple,
     default=(7, 7),
-    help="The size of the first filters for convolution: tuple of the form (freq_filter (int), time_filter (int))",
+    help='The size of the first filters for convolution: tuple of the form (freq_filter (int), time_filter (int))',
 )
 
 
@@ -38,13 +38,13 @@ def load_checkpoint(filename):
     # Function to load a network state from a filename.
     print("=> loading checkpoint '{}'".format(filename))
     checkpoint = torch.load(filename)
-    start_epoch = checkpoint["epoch"]
-    model_state = checkpoint["state_dict"]
-    optimizer_state = checkpoint["optimizer"]
+    start_epoch = checkpoint['epoch']
+    model_state = checkpoint['state_dict']
+    optimizer_state = checkpoint['optimizer']
     return start_epoch, model_state, optimizer_state
 
 
-def save_checkpoint(state, filename="checkpoint.pth.tar"):
+def save_checkpoint(state, filename='checkpoint.pth.tar'):
     # Saves a checkpoint of the network
     torch.save(state, filename)
 
@@ -60,7 +60,7 @@ def train(
     load_model=False,
     debug=False,
     timing=False,
-    mode="overwrite",
+    mode='overwrite',
     p=20,
     lr=0.00001,
 ):
@@ -79,34 +79,32 @@ def train(
         epoch, net_state, optimizer_state = load_checkpoint(model_filepath)
         net.load_state_dict(net_state)
         optimizer.load_state_dict(optimizer_state)
-        results = loadmat(model_filepath[:-2] + "mat")
-        best_vacc = results["acc_score"]
-        best_vloss = results["loss_score"]
-        valid_accs = results["acc"]
-        train_accs = results["train_acc"]
-        valid_losses = results["valid_loss"]
-        train_losses = results["train_loss"]
-        best_epoch = results["best_epoch"]
-        epoch = results["n_epochs"]
+        results = loadmat(model_filepath[:-2] + 'mat')
+        best_vacc = results['acc_score']
+        best_vloss = results['loss_score']
+        valid_accs = results['acc']
+        train_accs = results['train_acc']
+        valid_losses = results['valid_loss']
+        train_losses = results['train_loss']
+        best_epoch = results['best_epoch']
+        epoch = results['n_epochs']
         try:  # For backward compatibility purposes
-            if mode == "continue":
+            if mode == 'continue':
                 j = 0
                 lpatience = patience
             else:
-                j = results["current_patience"]
-                lpatience = results["patience"]
+                j = results['current_patience']
+                lpatience = results['patience']
         except:
             j = 0
             lpatience = patience
 
         if lpatience != patience:
-            print(
-                f"Warning: current patience ({patience}) is different from loaded patience ({lpatience})."
-            )
-            answer = input("Would you like to continue anyway ? (y/n)")
-            while answer not in ["y", "n"]:
-                answer = input("Would you like to continue anyway ? (y/n)")
-            if answer == "n":
+            print(f'Warning: current patience ({patience}) is different from loaded patience ({lpatience}).')
+            answer = input('Would you like to continue anyway ? (y/n)')
+            while answer not in ['y', 'n']:
+                answer = input('Would you like to continue anyway ? (y/n)')
+            if answer == 'n':
                 exit()
 
     elif load_model:
@@ -120,7 +118,7 @@ def train(
     valid_accs = []
     train_losses = []
     valid_losses = []
-    best_vloss = float("inf")
+    best_vloss = float('inf')
     net.train()
 
     # The training and evaluation loop with patience early stop. j tracks the patience state.
@@ -142,14 +140,14 @@ def train(
             loss.backward()
             optimizer.step()
 
-            progress = f"Epoch: {epoch} // Batch {i+1}/{n_batches} // loss = {loss:.5f}"
+            progress = f'Epoch: {epoch} // Batch {i + 1}/{n_batches} // loss = {loss:.5f}'
 
             if timing:
                 tpb = (time() - t1) / (i + 1)
                 et = tpb * n_batches
-                progress += f"// time per batch = {tpb:.5f} // epoch time = {nt(et)}"
+                progress += f'// time per batch = {tpb:.5f} // epoch time = {nt(et)}'
 
-            print(progress, end="\r")
+            print(progress, end='\r')
 
             condition = i >= 999 or i == n_batches - 1
             if timing and condition:
@@ -170,32 +168,32 @@ def train(
             j = 0
             if save_model:
                 checkpoint = {
-                    "epoch": epoch + 1,
-                    "state_dict": best_net.state_dict(),
-                    "optimizer": optimizer.state_dict(),
+                    'epoch': epoch + 1,
+                    'state_dict': best_net.state_dict(),
+                    'optimizer': optimizer.state_dict(),
                 }
                 save_checkpoint(checkpoint, model_filepath)
                 net.save_model(save_path)
         else:
             j += 1
 
-        print("Epoch: {}".format(epoch))
-        print(" [LOSS] TRAIN {} / VALID {}".format(train_loss, valid_loss))
-        print(" [ACC] TRAIN {} / VALID {}".format(train_acc, valid_acc))
+        print('Epoch: {}'.format(epoch))
+        print(' [LOSS] TRAIN {} / VALID {}'.format(train_loss, valid_loss))
+        print(' [ACC] TRAIN {} / VALID {}'.format(train_acc, valid_acc))
         if save_model:
             results = {
-                "acc_score": [best_vacc],
-                "loss_score": [best_vloss],
-                "acc": valid_accs,
-                "train_acc": train_accs,
-                "valid_loss": valid_losses,
-                "train_loss": train_losses,
-                "best_epoch": best_epoch,
-                "n_epochs": epoch,
-                "patience": patience,
-                "current_patience": j,
+                'acc_score': [best_vacc],
+                'loss_score': [best_vloss],
+                'acc': valid_accs,
+                'train_acc': train_accs,
+                'valid_loss': valid_losses,
+                'train_loss': train_losses,
+                'best_epoch': best_epoch,
+                'n_epochs': epoch,
+                'patience': patience,
+                'current_patience': j,
             }
-            savemat(save_path + net.name + ".mat", results)
+            savemat(save_path + net.name + '.mat', results)
 
     return net
 
@@ -239,9 +237,7 @@ class customNet(nn.Module):
     ):
         super(customNet, self).__init__()
         self.nbins = freq_input_size[-1]
-        self.input_size = tuple(
-            list(time_input_size[:-1]) + [time_input_size[-1] + self.nbins]
-        )
+        self.input_size = tuple(list(time_input_size[:-1]) + [time_input_size[-1] + self.nbins])
         self.name = model_name
         print(model_name)
 
@@ -302,24 +298,23 @@ class customNet(nn.Module):
     #     out = self.classif(x)
     #     return out
 
-    def save_model(self, filepath="."):
-        if not filepath.endswith("/"):
-            filepath += "/"
+    def save_model(self, filepath='.'):
+        if not filepath.endswith('/'):
+            filepath += '/'
 
         orig_stdout = sys.stdout
-        with open(filepath + self.name + ".txt", "a") as f:
+        with open(filepath + self.name + '.txt', 'a') as f:
             sys.stdout = f
             print(self)
             sys.stdout = orig_stdout
 
 
-if __name__ == "__main__":
-
+if __name__ == '__main__':
     if torch.cuda.is_available():
-        device = "cuda"
+        device = 'cuda'
     else:
-        print("Warning: gpu device not available")
-        device = "cpu"
+        print('Warning: gpu device not available')
+        device = 'cpu'
 
     ###############
     ### PARSING ###
@@ -328,8 +323,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     data_path = args.path
     save_path = args.save
-    if not save_path.endswith("/"):
-        save_path += "/"
+    if not save_path.endswith('/'):
+        save_path += '/'
     batch_size = args.batch_size
     max_subj = args.max_subj
     ch_type = args.elec
@@ -356,22 +351,22 @@ if __name__ == "__main__":
 
     if log:
         old_stdout = sys.stdout
-        logfile = open(save_path + model_name + ".log", "a")
+        logfile = open(save_path + model_name + '.log', 'a')
         sys.stdout = logfile
 
     ##################
     ### data types ###
     ##################
 
-    data_type = "both"
-    if ch_type == "MAG":
+    data_type = 'both'
+    if ch_type == 'MAG':
         n_channels = 102
-    elif ch_type == "GRAD":
+    elif ch_type == 'GRAD':
         n_channels = 204
-    elif ch_type == "ALL":
+    elif ch_type == 'ALL':
         n_channels = 306
     else:
-        raise (f"Error: invalid channel type: {ch_type}")
+        raise (f'Error: invalid channel type: {ch_type}')
 
     trial_length = TIME_TRIAL_LENGTH
     nbins = NBINS
@@ -381,9 +376,9 @@ if __name__ == "__main__":
     ###########################
 
     if debug:
-        print("ENTERING DEBUG MODE")
+        print('ENTERING DEBUG MODE')
         dropout = 0.5
-        dropout_option = "same"
+        dropout_option = 'same'
         patience = 2
 
     #########################
@@ -394,7 +389,7 @@ if __name__ == "__main__":
     time_input_size = (n_channels // 102, nchan, trial_length)
 
     net = customNet(
-        model_name=f"{model_name}_d{dropout}_f{freqfilter}_{timefilter}_nchan{n_channels}",
+        model_name=f'{model_name}_d{dropout}_f{freqfilter}_{timefilter}_nchan{n_channels}',
         freq_input_size=freq_input_size,
         time_input_size=time_input_size,
         freqfilter=freqfilter,
@@ -422,11 +417,11 @@ if __name__ == "__main__":
                 debug=debug,
                 chunkload=chunkload,
             )
-            tpb, et = train(net, tl, vl, "", lr=learning_rate, timing=True)
+            tpb, et = train(net, tl, vl, '', lr=learning_rate, timing=True)
             perfs.append((nw, bs, tpb, et))
 
         for x in sorted(perfs, key=lambda x: x[-1]):
-            print("\n", (x[0], x[1], nt(x[2]), nt(x[3])))
+            print('\n', (x[0], x[1], nt(x[2]), nt(x[3])))
 
     else:
         print(net)
@@ -448,20 +443,20 @@ if __name__ == "__main__":
         if debug:
             save = False
             load = False
-        elif mode == "overwrite":
+        elif mode == 'overwrite':
             save = True
             load = False
-        elif mode in ("continue", "evaluate"):
+        elif mode in ('continue', 'evaluate'):
             save = True
             load = True
         else:
             save = False
             load = False
 
-        model_filepath = save_path + net.name + ".pt"
+        model_filepath = save_path + net.name + '.pt'
         print(net.name)
         # Actual training (loading nework if existing and load option is True)
-        if mode != "evaluate":
+        if mode != 'evaluate':
             train(
                 net,
                 trainloader,
@@ -484,10 +479,10 @@ if __name__ == "__main__":
             exit()
 
         # testing
-        print("Evaluating on valid set:")
-        results = loadmat(model_filepath[:-2] + "mat")
-        print("loss: ", results["loss_score"], " // accuracy: ", results["acc_score"])
-        print("best epoch: ", f"{results['best_epoch']}/{results['n_epochs']}")
+        print('Evaluating on valid set:')
+        results = loadmat(model_filepath[:-2] + 'mat')
+        print('loss: ', results['loss_score'], ' // accuracy: ', results['acc_score'])
+        print('best epoch: ', f'{results["best_epoch"]}/{results["n_epochs"]}')
 
         # # Final testing
         # print("Evaluating on test set:")
