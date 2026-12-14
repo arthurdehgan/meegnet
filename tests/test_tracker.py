@@ -20,7 +20,7 @@ class TrackerTestMixin:
 		shutil.rmtree(self.tmpdir)
 
 	def read_mat(self, name):
-		mat_path = os.path.join(self.save_path, name, name + '.mat')
+		mat_path = os.path.join(self.save_path, name + '.mat')
 		self.assertTrue(os.path.exists(mat_path), f'{mat_path} should exist')
 		return loadmat(mat_path)
 
@@ -36,10 +36,7 @@ class TestTrainingTracker(TrackerTestMixin, unittest.TestCase):
 	def setUp(self):
 		super().setUp()
 		self.name = 'test_tracker'
-		# Model appends the model name to save_path before creating the tracker
-		tracker_path = os.path.join(self.save_path, self.name)
-		os.makedirs(tracker_path, exist_ok=True)
-		self.tracker = TrainingTracker(tracker_path, self.name)
+		self.tracker = TrainingTracker(self.save_path, self.name)
 		self.net = nn.Linear(4, 2)
 		self.optimizer = optim.Adam(self.net.parameters(), lr=0.01)
 
@@ -76,7 +73,7 @@ class TestTrainingTracker(TrackerTestMixin, unittest.TestCase):
 		self.assertTrue(np.isclose(float(data['train_accuracy'].squeeze()), 0.6))
 
 	def test_checkpoint_only_on_improvement(self):
-		pt_path = os.path.join(self.save_path, self.name, self.name + '.pt')
+		pt_path = os.path.join(self.save_path, self.name + '.pt')
 		losses = [
 			(1.0, 0.5, 0.9, 0.6),
 			(0.8, 0.6, 0.7, 0.7),  # improvement -> .pt written
@@ -105,7 +102,7 @@ class TestTrainingTracker(TrackerTestMixin, unittest.TestCase):
 		self.run_epochs(self.tracker, self.net, self.optimizer, losses)
 
 		loaded = TrainingTracker(self.save_path, self.name)
-		mat_path = os.path.join(self.save_path, self.name, self.name + '.mat')
+		mat_path = os.path.join(self.save_path, self.name + '.mat')
 		loaded.load(mat_path)
 
 		self.assertEqual(len(loaded.progress['train_losses']), 3)
