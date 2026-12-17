@@ -27,10 +27,8 @@ Future Features
 ---------------
 
 * BIDS compatibility
-* LF-CNN 
-* VAR-CNN 
 
-MeegNet Architecture
+MEEGNet Architecture
 --------------------
 
 .. image:: https://raw.githubusercontent.com/arthurdehgan/meegnet/master/architecture.png
@@ -38,11 +36,13 @@ MeegNet Architecture
 Other Available Architectures
 -----------------------------
 
-The package currently supports the following architectures: 
+The package currently supports the following architectures:
 
-* EEGNet 
+* EEGNet
 * VGG16
 * MLP
+* LF-CNN
+* VAR-CNN
 * Custom CNN architectures
 
 Alternatives

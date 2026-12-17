@@ -4,11 +4,25 @@ import torch.nn.functional as F
 
 
 class Conv2dWithConstraint(nn.Conv2d):
+    """
+    2D convolutional layer with a max-norm constraint on its filter weights.
+
+    Parameters
+    ----------
+    *args
+        Positional arguments forwarded to ``torch.nn.Conv2d``.
+    max_norm : float, optional
+        Maximum L2 norm allowed for each filter weight vector. Defaults to 1.
+    **kwargs
+        Keyword arguments forwarded to ``torch.nn.Conv2d``.
+    """
+
     def __init__(self, *args, max_norm=1, **kwargs):
         self.max_norm = max_norm
         super(Conv2dWithConstraint, self).__init__(*args, **kwargs)
 
     def forward(self, x):
+        """Renormalize filter weights to ``max_norm`` and apply 2D convolution."""
         with torch.no_grad():
             self.weight.data = torch.renorm(self.weight.data, p=2, dim=0, maxnorm=self.max_norm)
         return super(Conv2dWithConstraint, self).forward(x)
@@ -22,12 +36,18 @@ class DeMixing(nn.Module):
     ----------
     size : int
         Number of output features.
-    nonlin : callable
+    nonlin : callable, optional
         Activation function.
-    axis : int
+    axis : int, optional
         Axis to apply demixing.
-    specs : dict
-        Dictionary of layer specifications.
+    regularize : str, optional
+        Regularization type (``'l1_lambda'`` or ``'l2_scope'``). Defaults to ``'l1_lambda'``.
+    bias_trainable : bool, optional
+        Whether the bias parameter is trainable. Defaults to True.
+    bias_const : float, optional
+        Initial constant value for the bias parameter. Defaults to 0.
+    unitnorm : bool, optional
+        Whether to normalize the demixed output to unit L2 norm. Defaults to False.
     """
 
     def __init__(
@@ -63,13 +83,17 @@ class DeMixing(nn.Module):
 
     def forward(self, x):
         """
-        Applies demixing to input tensor.
+        Apply demixing to the input tensor.
 
-        Args:
-        x (torch.Tensor): Input tensor.
+        Parameters
+        ----------
+        x : torch.Tensor
+            Input tensor.
 
-        Returns:
-        torch.Tensor: Demixed tensor.
+        Returns
+        -------
+        torch.Tensor
+            Demixed tensor.
         """
         demix = torch.tensordot(x, self.w, dims=([self.axis], [0]))
         demix = self.nonlin(demix + self.b_in)
@@ -81,19 +105,6 @@ class DeMixing(nn.Module):
 class Flatten(nn.Module):
     """
     Flatten layer to connect feature extraction and classification parts of a network.
-
-    Parameters
-    ----------
-    None
-
-    Attributes
-    ----------
-    None
-
-    Methods
-    -------
-    forward(x)
-        Flattens the input tensor.
     """
 
     def forward(self, x):
@@ -113,16 +124,13 @@ class DepthwiseConv2d(nn.Module):
         Size of the convolutional kernel.
     depthwise_multiplier : int, optional
         Multiplier for depthwise convolution. Defaults to 1.
+    **kwargs
+        Additional keyword arguments forwarded to ``torch.nn.Conv2d``.
 
     Attributes
     ----------
     depthwise : nn.Conv2d
         Depthwise convolutional layer.
-
-    Methods
-    -------
-    forward(x)
-        Applies depthwise convolution to the input tensor.
     """
 
     def __init__(self, in_channels, kernel_size, depthwise_multiplier=1, **kwargs):
@@ -148,6 +156,8 @@ class SeparableConv2d(nn.Module):
         Number of output channels.
     kernel_size : int or tuple
         Size of the convolutional kernel.
+    **kwargs
+        Additional keyword arguments forwarded to the convolution layers.
 
     Attributes
     ----------
@@ -155,11 +165,6 @@ class SeparableConv2d(nn.Module):
         Depthwise convolutional layer.
     pointwise : nn.Conv2d
         Pointwise convolutional layer.
-
-    Methods
-    -------
-    forward(x)
-        Applies separable convolution to the input tensor.
     """
 
     def __init__(self, in_channels, out_channels, kernel_size, **kwargs):

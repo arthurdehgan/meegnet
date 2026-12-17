@@ -13,30 +13,30 @@ mne.set_log_level(False)
 
 
 def extract_bands(data: np.array, f: list = None) -> np.array:
-    """extract_bands.
+    """
+    Average power spectral density values into canonical frequency bands.
 
     Parameters
     ----------
-    data : np.array
-        the data after it has been transformed to frequency space. Of shape n_samples x n_channels x n_bins
-        or n_channels x n_bins
-    f : list
-        the list of bins. id set to None, a list of all bins every .5 from 0 to n_bins will be generated.
+    data : np.ndarray
+        Data transformed to frequency space, of shape ``(n_samples, n_channels, n_bins)``
+        or ``(n_channels, n_bins)``.
+    f : list or np.ndarray, optional
+        Frequency bin values in Hz. If None, bins spaced every 0.5 Hz are generated.
 
     Returns
     -------
-    data : np.array
-        the data after averaging for frequency bands of shape n_samples x n_channels x 7 or n_channels x 7 depending
-        on input shape.
-        bands are defined as follow:
-            delta: .5 to 4 Hz
-            theta: 4 to 8 Hz
-            alpha: 8 to 12 Hz
-            beta1: 12 to 30 Hz
-            beta2: 30 to 60 Hz
-            gamma1: 60 to 90 Hz
-            gamma2: 90 to 120 Hz
+    np.ndarray
+        Data averaged across 7 frequency bands, of shape ``(n_samples, n_channels, 7)``
+        or ``(n_channels, 7)`` depending on the input shape. Frequency bands are:
 
+        - delta: 0.5 to 4 Hz
+        - theta: 4 to 8 Hz
+        - alpha: 8 to 12 Hz
+        - beta1: 12 to 30 Hz
+        - beta2: 30 to 60 Hz
+        - gamma1: 60 to 90 Hz
+        - gamma2: 90 to 120 Hz
     """
     if f is None:
         f = np.asarray([float(i / 2) for i in range(data.shape[-1])])
@@ -65,7 +65,6 @@ def compute_psd(data: np.array, fs: int, option: str = 'multitaper'):
     option : str
         method option for the psd computation. Can be welch or multitaper.
     """
-    """"""
     mne.set_log_level(verbose=False)
     if option == 'multitaper':
         psd, f = psd_array_multitaper(data, sfreq=fs, fmax=150)
@@ -149,6 +148,7 @@ def cuda_check():
 
 
 def check_PD(mat):
+    """Return True if a square matrix (or each submatrix) is positive definite."""
     if len(mat.shape) > 2:
         out = []
         for submat in mat:
@@ -159,10 +159,30 @@ def check_PD(mat):
 
 
 def strip_string(string: str) -> str:
+    """Remove special characters (``!@#$[]'``) from a string."""
     return string.translate({ord(i): None for i in "!@#$[]'"})
 
 
 def load_psd_cc_subjects(PSD_PATH, sub_info_path, window, overlap):
+    """
+    Load precomputed Cam-CAN subject PSD files and gender labels.
+
+    Parameters
+    ----------
+    PSD_PATH : str
+        Directory containing ``PSD_{sub}_{window}_{overlap}`` ``.mat`` files.
+    sub_info_path : str
+        Path to the CSV file containing subject IDs and labels.
+    window : int or float
+        Window length identifier used in the PSD filenames.
+    overlap : int or float
+        Window overlap identifier used in the PSD filenames.
+
+    Returns
+    -------
+    tuple of np.ndarray
+        Tuple ``(psd, labels)`` containing flattened PSD features and binary labels.
+    """
     df = pd.read_csv(sub_info_path)
     sub_list = df['Observations'].tolist()
     labels = list(df['gender_code'] - 1)
@@ -191,6 +211,7 @@ def string_to_int(array, target_labels=None):
     -------
     tuple
         A tuple containing:
+
         - An array of integers corresponding to the input strings.
         - A list of unique labels used for the mapping.
 
@@ -252,10 +273,10 @@ def elapsed_time(t0, t1):
 
     Parameters
     ----------
-    t0: float,
+    t0 : float
         time.time() initial measure of time
-        (eg. at the begining of the script)
-    t1: float,
+        (eg. at the beginning of the script)
+    t1 : float
         time.time() time at the end of the script
         or the execution of a function.
 

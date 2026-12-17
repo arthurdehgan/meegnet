@@ -29,6 +29,25 @@ mne.set_log_level(False)
 
 
 def compute_saliency_maps(dataset, net, sal_path, threshold=0.95, labels=None, epoched=False):
+    """
+    Compute and save Guided Backpropagation saliency maps for high-confidence predictions.
+
+    Parameters
+    ----------
+    dataset : EpochedDataset
+        Loaded single-subject dataset.
+    net : nn.Module
+        Trained PyTorch neural network.
+    sal_path : str
+        Directory where positive and negative saliency ``.npy`` files are saved.
+    threshold : float, optional
+        Minimum softmax confidence required to include a correctly predicted trial.
+        Defaults to 0.95.
+    labels : list of str, optional
+        Class label names used in output filenames. Defaults to ``dataset.target_labels``.
+    epoched : bool, optional
+        Whether to separate and save saliency maps per target class. Defaults to False.
+    """
 
     device = cuda_check()
     GBP = GuidedBackpropReLUModel(net, device=device)
@@ -93,13 +112,17 @@ def compute_saliency_maps(dataset, net, sal_path, threshold=0.95, labels=None, e
 
 def convert_to_grayscale(im_as_arr):
     """
-        Converts 3d image to grayscale
+    Convert a 3D image or gradient array to grayscale.
 
-    Args:
-        im_as_arr (numpy arr): RGB image with shape (D,W,H)
+    Parameters
+    ----------
+    im_as_arr : np.ndarray
+        RGB/3D image array with shape ``(D, W, H)``.
 
-    returns:
-        grayscale_im (numpy_arr): Grayscale image with shape (1,W,D)
+    Returns
+    -------
+    np.ndarray
+        Grayscale image array with shape ``(1, W, H)``.
     """
     grayscale_im = np.sum(np.abs(im_as_arr), axis=0)
     im_max = np.percentile(grayscale_im, 99)
@@ -111,11 +134,14 @@ def convert_to_grayscale(im_as_arr):
 
 def save_gradient_images(gradient, file_name):
     """
-        Exports the original gradient image
+    Normalize and export a gradient array as a JPEG image.
 
-    Args:
-        gradient (np arr): Numpy array of the gradient with shape (3, 224, 224)
-        file_name (str): File name to be exported
+    Parameters
+    ----------
+    gradient : np.ndarray
+        Gradient array of shape ``(3, H, W)``.
+    file_name : str
+        Output file path without extension.
     """
     if not os.path.exists('../results'):
         os.makedirs('../results')
@@ -130,12 +156,16 @@ def save_gradient_images(gradient, file_name):
 
 def save_class_activation_images(org_img, activation_map, file_name):
     """
-        Saves cam activation map and activation map on the original image
+    Save class activation maps (colored, overlaid on image, and grayscale).
 
-    Args:
-        org_img (PIL img): Original image
-        activation_map (numpy arr): Activation map (grayscale) 0-255
-        file_name (str): File name of the exported image
+    Parameters
+    ----------
+    org_img : PIL.Image.Image
+        Original image.
+    activation_map : np.ndarray
+        Grayscale activation map (values in ``[0, 255]``).
+    file_name : str
+        Base filename for the exported images.
     """
     if not os.path.exists('../results'):
         os.makedirs('../results')
@@ -154,11 +184,21 @@ def save_class_activation_images(org_img, activation_map, file_name):
 
 def apply_colormap_on_image(org_im, activation, colormap_name):
     """
-        Apply heatmap on image
-    Args:
-        org_img (PIL img): Original image
-        activation_map (numpy arr): Activation map (grayscale) 0-255
-        colormap_name (str): Name of the colormap
+    Apply a matplotlib colormap to an activation map and overlay it on an image.
+
+    Parameters
+    ----------
+    org_im : PIL.Image.Image
+        Original image.
+    activation : np.ndarray
+        Grayscale activation map (values in ``[0, 255]``).
+    colormap_name : str
+        Name of the matplotlib colormap.
+
+    Returns
+    -------
+    tuple of PIL.Image.Image
+        ``(no_trans_heatmap, heatmap_on_image)``.
     """
     # Get colormap
     color_map = mpl_color_map.get_cmap(colormap_name)
@@ -178,11 +218,17 @@ def apply_colormap_on_image(org_im, activation, colormap_name):
 
 def format_np_output(np_arr):
     """
-        This is a (kind of) bandaid fix to streamline saving procedure.
-        It converts all the outputs to the same format which is 3xWxH
-        with using sucecssive if clauses.
-    Args:
-        im_as_arr (Numpy array): Matrix of shape 1xWxH or WxH or 3xWxH
+    Convert a 2D or 3D NumPy array to an ``uint8`` ``(H, W, 3)`` array saveable by PIL.
+
+    Parameters
+    ----------
+    np_arr : np.ndarray
+        Array of shape ``(H, W)``, ``(1, H, W)``, or ``(3, H, W)``.
+
+    Returns
+    -------
+    np.ndarray
+        Formatted ``uint8`` image array of shape ``(H, W, 3)``.
     """
     # Phase/Case 1: The np arr only has 2 dimensions
     # Result: Add a dimension at the beginning
@@ -205,10 +251,14 @@ def format_np_output(np_arr):
 
 def save_image(im, path):
     """
-        Saves a numpy matrix or PIL image as an image
-    Args:
-        im_as_arr (Numpy array): Matrix of shape DxWxH
-        path (str): Path to the image
+    Save a NumPy array or PIL image to disk.
+
+    Parameters
+    ----------
+    im : np.ndarray or PIL.Image.Image
+        Image array of shape ``(D, H, W)`` or PIL image instance.
+    path : str
+        Destination file path.
     """
     if isinstance(im, (np.ndarray, np.generic)):
         im = format_np_output(im)
@@ -218,13 +268,19 @@ def save_image(im, path):
 
 def preprocess_image(pil_im, resize_im=True):
     """
-        Processes image for CNNs
+    Preprocess an image for ImageNet-trained CNNs.
 
-    Args:
-        PIL_img (PIL_img): PIL Image or numpy array to process
-        resize_im (bool): Resize to 224 or not
-    returns:
-        im_as_var (torch variable): Variable that contains processed float tensor
+    Parameters
+    ----------
+    pil_im : PIL.Image.Image or np.ndarray
+        PIL image or NumPy array to process.
+    resize_im : bool, optional
+        Whether to resize the image to ``(224, 224)``. Defaults to True.
+
+    Returns
+    -------
+    torch.Tensor
+        Normalized float tensor of shape ``(1, 3, H, W)`` with ``requires_grad=True``.
     """
     # mean and std list for channels (Imagenet)
     mean = [0.485, 0.456, 0.406]
@@ -259,11 +315,17 @@ def preprocess_image(pil_im, resize_im=True):
 
 def recreate_image(im_as_var):
     """
-        Recreates images from a torch variable, sort of reverse preprocessing
-    Args:
-        im_as_var (torch variable): Image to recreate
-    returns:
-        recreated_im (numpy arr): Recreated image in array
+    Invert ImageNet normalization on a PyTorch tensor to reconstruct an RGB image.
+
+    Parameters
+    ----------
+    im_as_var : torch.Tensor
+        Normalized image tensor of shape ``(1, 3, H, W)``.
+
+    Returns
+    -------
+    np.ndarray
+        Reconstructed ``uint8`` image array of shape ``(H, W, 3)``.
     """
     reverse_mean = [-0.485, -0.456, -0.406]
     reverse_std = [1 / 0.229, 1 / 0.224, 1 / 0.225]
@@ -281,10 +343,21 @@ def recreate_image(im_as_var):
 
 def choose_best_window(data, fs=500, w_size=300):
     """
-    data: array
-        Must be of size k x n_samples. k can be sensor dimension or trial dimension.
-    w_size: int
-        The size of the window in ms
+    Select the highest-saliency temporal window index for each channel or trial.
+
+    Parameters
+    ----------
+    data : np.ndarray
+        Array of shape ``(k, n_samples)``, where ``k`` is the sensor or trial dimension.
+    fs : int, optional
+        Sampling frequency in Hz. Defaults to 500.
+    w_size : int, optional
+        Window size in milliseconds. Defaults to 300.
+
+    Returns
+    -------
+    list
+        Best window start index (or tuple of indices / None) per row of ``data``.
     """
     # Generate masks over time samples where sample is superior to 2x std of the vector
     masks = [dat >= (np.mean(dat) + np.std(dat) * 2) for dat in data]
@@ -294,6 +367,7 @@ def choose_best_window(data, fs=500, w_size=300):
 
 
 def best_window(mask, w_size):
+    """Find the sliding window start index maximizing True counts in a boolean mask."""
     # create an array of all the possible windows in the trial with their mask values
     windows = np.array([mask[i : i + w_size] for i in range(len(mask) - w_size)])
     # get the sum of mask values in each windows. High number indicates lots of True values
@@ -322,6 +396,7 @@ def best_window(mask, w_size):
 
 
 def compute_single_sal_psd(index, trial, w_size, fs):
+    """Compute band-averaged PSD on the salient window(s) of a single trial."""
     if isinstance(index, Iterable):
         tmp = []
         for idx in index:
@@ -341,6 +416,7 @@ def compute_single_sal_psd(index, trial, w_size, fs):
 
 
 def compute_saliency_based_psd(saliency, trial, w_size, fs):
+    """Compute saliency-guided PSD across channels for a trial."""
     chan_data = []
     for i, chan in enumerate(saliency):
         windows_idx = choose_best_window(chan, fs, w_size)
@@ -353,12 +429,17 @@ def compute_saliency_based_psd(saliency, trial, w_size, fs):
 
 def get_positive_negative_saliency(gradient):
     """
-        Generates positive and negative saliency maps based on the gradient
-    Args:
-        gradient (numpy arr): Gradient of the operation to visualize
+    Split a gradient array into normalized positive and negative saliency maps.
 
-    returns:
-        pos_saliency ( )
+    Parameters
+    ----------
+    gradient : np.ndarray
+        Gradient array of the operation to visualize.
+
+    Returns
+    -------
+    tuple of np.ndarray
+        ``(pos_saliency, neg_saliency)`` normalized to ``[0, 1]``.
     """
     pos_max = gradient.max()
     neg_min = gradient.min()
@@ -369,17 +450,17 @@ def get_positive_negative_saliency(gradient):
 
 def get_example_params(example_index):
     """
-        Gets used variables for almost all visualizations, like the image, model etc.
+    Load sample image, preprocessed tensor, target class, and pretrained AlexNet for demos.
 
-    Args:
-        example_index (int): Image id to use from examples
+    Parameters
+    ----------
+    example_index : int
+        Index of the example image to load (0, 1, or 2).
 
-    returns:
-        original_image (numpy arr): Original image read from the file
-        prep_img (numpy_arr): Processed image
-        target_class (int): Target class for the image
-        file_name_to_export (string): File name to export the visualizations
-        pretrained_model(Pytorch model): Model to use for the operations
+    Returns
+    -------
+    tuple
+        ``(original_image, prep_img, target_class, file_name_to_export, pretrained_model)``.
     """
     # Pick one of the examples
     example_list = (
@@ -400,6 +481,7 @@ def get_example_params(example_index):
 
 
 def make_gif(image_list, output=None, duration=100, loop=0):
+    """Create an animated GIF from a sequence of image file paths."""
     if output is None:
         output = '.'.join(image_list[0].split('.')[:-1] + ['gif'])
     frames = [Image.open(image) for image in image_list]
@@ -408,11 +490,13 @@ def make_gif(image_list, output=None, duration=100, loop=0):
 
 
 def avg_range(arr: list):
+    """Compute average pairwise max-min range of a sequence."""
     length = int(len(arr) / 2)
     return rec_avg_range(list(arr), length)
 
 
 def rec_avg_range(arr: list, length: int):
+    """Recursive helper for :func:`avg_range`."""
     if len(arr) <= 1:
         return 0
     argmax = np.argmax(arr)
@@ -456,6 +540,9 @@ def generate_saliency_figure(
         Dictionary containing saliency maps. Keys should correspond to different types
         of stimuli (e.g., "image", "sound"), and values should be numpy arrays of shape
         3 x sensors x samples, representing the saliency maps for each channel.
+    info : mne.Info or str
+        MNE ``Info`` object for topographic plotting, or path to a directory containing
+        ``camcan_info_{sensor_type}.npy`` files.
     save_path : str, optional
         Path to save the generated figure. Default is an empty string, which means the
         figure will not be saved automatically.
@@ -466,21 +553,26 @@ def generate_saliency_figure(
     sensors : list, optional
         List of sensor types to include in the visualization. Default is [""].
     sfreq : int, optional
-        Sampling frequency for computation of  xticks. Default is  500.
+        Sampling frequency for computation of xticks. Default is 500.
+    edge : int, optional
+        Edge margin in milliseconds trimmed from both ends of each epoch. Default is 100.
     cmap : str, optional
         Colormap to use for displaying the topo- and saliency maps. Default is "coolwarm".
     stim_tick : int, optional
-        Tick position for the stimulus event in the time axis. Default is None,
+        Tick position for the stimulus event in the time axis. Default is None.
     show : bool, optional
-        Wether to show the figure or not. Useful for ipynb.
+        Whether to show the figure or not. Useful for ipynb.
+    outlines : str, optional
+        Head outline style passed to ``mne.viz.plot_topomap``. Default is "head".
     topomap : str, optional
-        Must be "window", "average" or "timing". if " average, the average saliency across time is used. If
-        timing, then the saliency at to the highest saliency timing is used. if "window" is used,
+        Must be "window", "average" or "timing". If "average", the average saliency across time is used. If
+        "timing", then the saliency at the highest saliency timing is used. If "window" is used,
         then the saliency window around the max saliency timing is used.
 
     Returns
     -------
-    None
+    str
+        File path to the saved figure.
 
     Notes
     -----
@@ -646,6 +738,7 @@ def generate_saliency_figure(
 
 
 def colorFader(c1, c2, mix=0, alpha=0.5):
+    """Linearly interpolate between two matplotlib colors ``c1`` and ``c2``."""
     # fade (linear interpolate) from color c1 (at mix=0) to c2 (mix=1)
     c1 = np.array(mpl.colors.to_rgb(c1))
     c2 = np.array(mpl.colors.to_rgb(c2))
@@ -653,6 +746,29 @@ def colorFader(c1, c2, mix=0, alpha=0.5):
 
 
 def plot_masked_epoch(data, mask, c1='white', c2='green', alpha=0.3, title: str = None):
+    """
+    Plot multi-channel epoch traces overlaid with a color-coded attribution mask.
+
+    Parameters
+    ----------
+    data : np.ndarray
+        2D array of shape ``(n_channels, n_samples)``.
+    mask : np.ndarray
+        2D mask array of the same shape as ``data``.
+    c1 : str, optional
+        Color corresponding to minimum mask values. Defaults to ``'white'``.
+    c2 : str, optional
+        Color corresponding to maximum mask values. Defaults to ``'green'``.
+    alpha : float, optional
+        Opacity of the mask overlay. Defaults to 0.3.
+    title : str, optional
+        Figure title. Defaults to None.
+
+    Returns
+    -------
+    tuple
+        ``(fig, axes)`` matplotlib figure and list of channel axes.
+    """
     dim = len(data.shape)
     assert data.shape == mask.shape, 'Shape of the data should match shape of the mask.'
     assert dim == 2, f'Data is supposed to be a 2 dimension array, a {dim}-dimension array was given.'
@@ -667,6 +783,21 @@ def plot_masked_epoch(data, mask, c1='white', c2='green', alpha=0.3, title: str 
 
 
 def plot_epoch(data, title: str = None):
+    """
+    Plot stacked time-series traces for a single multi-channel epoch.
+
+    Parameters
+    ----------
+    data : np.ndarray
+        2D array of shape ``(n_channels, n_samples)``.
+    title : str, optional
+        Figure title. Defaults to None.
+
+    Returns
+    -------
+    tuple
+        ``(fig, axes)`` matplotlib figure and list of channel axes.
+    """
     dim = len(data.shape)
     assert dim == 2, f'Data is supposed to be a 2 dimension array, a {dim}-dimension array was given.'
 
@@ -697,6 +828,25 @@ def plot_epoch(data, title: str = None):
 
 
 def compute_cams(net, target_layers, dataset, verbose=3):
+    """
+    Compute subject-averaged Grad-CAM maps for high-confidence predictions across a dataset.
+
+    Parameters
+    ----------
+    net : nn.Module
+        Trained PyTorch neural network.
+    target_layers : list of nn.Module
+        Convolutional layer(s) to target for Grad-CAM.
+    dataset : EpochedDataset
+        Preloaded (but not yet data-loaded) dataset containing subject metadata.
+    verbose : int, optional
+        Logging verbosity level. Defaults to 3.
+
+    Returns
+    -------
+    list of np.ndarray
+        Per-class arrays of subject-averaged Grad-CAM activation maps.
+    """
     assert len(dataset.subject_list) != 0, (
         'No subject in the dataset, please use dataset.preload before using this function.'
     )
@@ -749,6 +899,31 @@ def compute_cams(net, target_layers, dataset, verbose=3):
 
 
 def plot_cam(input_tensor, cams, name, label, out_path='.', colorbar=True, cmap='viridis'):
+    """
+    Overlay averaged Grad-CAM activation maps on an input sample and save the figure.
+
+    Parameters
+    ----------
+    input_tensor : torch.Tensor or np.ndarray
+        Example input tensor with shape ``(N, S, C, T)``.
+    cams : np.ndarray
+        Array of Grad-CAM maps to average along axis 0.
+    name : str
+        Model or experiment name prefix for saved image filenames.
+    label : str
+        Class label name included in the plot title and output filename.
+    out_path : str, optional
+        Output directory for saved PNG files. Defaults to ``'.'``.
+    colorbar : bool, optional
+        Whether to include a colorbar next to the heatmap. Defaults to True.
+    cmap : str, optional
+        Matplotlib colormap name. Defaults to ``'viridis'``.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        Generated matplotlib figure.
+    """
     cam_output_path = os.path.join(out_path, f'{name}_{label}_GradCAM.png')
 
     grayscale_cam = cams.mean(axis=0)

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 import time
 from collections import OrderedDict
@@ -17,15 +19,15 @@ from meegnet.utils import nice_time
 LOG = logging.getLogger('meegnet')
 
 
-def create_net(net_option: str, input_size: int, n_outputs: int, net_params: dict = None) -> nn.Module:
+def create_net(net_option: str, input_size: tuple, n_outputs: int, net_params: dict = None) -> nn.Module:
     """
     Creates a neural network based on the specified option.
 
     Parameters
     ----------
     net_option : str
-        Network architecture option ("MLP", "meegnet", "custom", "VGG", "EEGNet", "vanPutNet").
-    input_size : int
+        Network architecture option ("MLP", "meegnet", "custom", "VGG", "EEGNet", "vanPutNet", "varcnn", "lfcnn").
+    input_size : tuple
         Input size of the network.
     n_outputs : int
         Number of output neurons.
@@ -90,6 +92,9 @@ class CustomNet(nn.Module):
     """
     Base class for custom neural networks.
 
+    Subclasses should define ``self.feature_extraction`` and ``self.classif``
+    modules (typically ``nn.Sequential``).
+
     Parameters
     ----------
     input_size : tuple
@@ -103,64 +108,114 @@ class CustomNet(nn.Module):
         Input shape of the network.
     n_outputs : int
         Number of output neurons.
-
-    Methods
-    -------
-    forward(x)
-        Defines the forward pass through the network.
-    get_output_shape(layers)
-        Computes the output shape of a sequence of layers.
-    feature_extraction(x)
-        Defines the feature extraction part of the network (must be implemented).
-    classif(x)
-        Defines the classification part of the network (must be implemented).
     """
 
     def __init__(self, input_size: tuple, n_outputs: int) -> None:
-        """
-        Initializes the CustomNet.
-
-        Args:
-        input_size (tuple): Input shape of the network.
-        n_outputs (int): Number of output neurons.
-        """
         super().__init__()
         self.input_size = input_size
         self.n_outputs = n_outputs
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
-        Defines the forward pass through the network.
+        Define the forward pass through the network.
 
-        Args:
-        x (torch.Tensor): Input tensor.
+        Parameters
+        ----------
+        x : torch.Tensor
+            Input tensor.
 
-        Returns:
-        torch.Tensor: Output tensor.
+        Returns
+        -------
+        torch.Tensor
+            Output tensor.
         """
         feats = self.feature_extraction(x)
         outs = self.classif(feats)
         return outs
 
     def get_output_shape(self, layers: nn.Sequential = None) -> tuple:
+        """
+        Compute the output tensor shape for a sequence of layers.
+
+        Parameters
+        ----------
+        layers : nn.Sequential, optional
+            Sequence of layers to pass a dummy input through. Defaults to ``self.feature_extraction``.
+
+        Returns
+        -------
+        tuple
+            Output tensor shape.
+        """
         if layers is None:
             layers = self.feature_extraction
         return layers(torch.zeros((1, *self.input_size))).shape
 
     def get_lin_size(self, layers: nn.Sequential) -> int:
         """
-        Computes the output size of a sequence of layers.
+        Compute the flattened feature dimension produced by a sequence of layers.
 
-        Args:
-        layers (nn.Sequential): Sequence of layers.
+        Parameters
+        ----------
+        layers : nn.Sequential
+            Sequence of layers.
 
-        Returns:
-        int: Output size of the sequence.
+        Returns
+        -------
+        int
+            Output feature size along the last dimension.
         """
         return self.get_output_shape(layers)[-1]
 
 
 class EEGNetv4(CustomNet):
+    """
+    EEGNetv4 architecture implementation adapted for M/EEG data.
+
+    Parameters
+    ----------
+    input_size : tuple
+        Input shape ``(S, C, T)`` where ``S`` is the number of sensor types,
+        ``C`` the number of channels, and ``T`` the number of time samples.
+    n_outputs : int
+        Number of output classes.
+    final_conv_length : str or int, optional
+        Length of the final convolutional kernel, or ``'auto'`` to infer from input size.
+        Defaults to ``'auto'``.
+    pool_mode : str, optional
+        Pooling operation (``'mean'`` or ``'max'``). Defaults to ``'mean'``.
+    F1 : int, optional
+        Number of temporal filters. Defaults to 8.
+    D : int, optional
+        Depth multiplier (spatial filters per temporal filter). Defaults to 2.
+    F2 : int, optional
+        Number of pointwise filters. Defaults to ``F1 * D``.
+    kernel_length : int, optional
+        Length of the temporal convolution kernel. Defaults to 64.
+    depthwise_kernel_length : int, optional
+        Length of the separable depthwise temporal kernel. Defaults to 16.
+    pool1_kernel_size : int, optional
+        Kernel size of the first pooling layer. Defaults to 4.
+    pool1_stride_size : int, optional
+        Stride of the first pooling layer. Defaults to 4.
+    pool2_kernel_size : int, optional
+        Kernel size of the second pooling layer. Defaults to 8.
+    pool2_stride_size : int, optional
+        Stride of the second pooling layer. Defaults to 8.
+    conv_spatial_max_norm : float, optional
+        Max-norm constraint for spatial convolution weights. Defaults to 1.
+    activation : nn.Module, optional
+        Activation layer class. Defaults to ``nn.ELU``.
+    batch_norm_momentum : float, optional
+        Momentum for batch normalization layers. Defaults to 0.01.
+    batch_norm_affine : bool, optional
+        Whether batch normalization layers have learnable affine parameters. Defaults to True.
+    batch_norm_eps : float, optional
+        Epsilon for numerical stability in batch normalization. Defaults to 1e-3.
+    drop_prob : float, optional
+        Dropout probability. Defaults to 0.25.
+    """
+
     def __init__(
         self,
         input_size: tuple,
@@ -393,10 +448,11 @@ class MLP(CustomNet):
     n_outputs : int
         Number of output neurons.
     hparams : dict
-        Hyperparameters:
-            - mlp_width (int): Number of neurons in each hidden layer.
-            - mlp_depth (int): Number of hidden layers.
-            - mlp_dropout (float): Dropout rate.
+        Dictionary of MLP hyperparameters:
+
+        - ``mlp_width`` (int): Number of neurons in each hidden layer.
+        - ``mlp_depth`` (int): Number of hidden layers.
+        - ``mlp_dropout`` (float): Dropout rate.
     """
 
     def __init__(self, input_size: tuple, n_outputs: int, hparams: dict) -> None:
@@ -752,6 +808,15 @@ class LfCNN(CustomNet):
 
 
 class AutoEncoder(CustomNet):
+    """
+    Simple fully-connected autoencoder architecture.
+
+    Parameters
+    ----------
+    input_size : tuple
+        Input shape ``(S, C, T)``.
+    """
+
     def __init__(self, input_size):
         CustomNet.__init__(self, input_size)
 
@@ -762,11 +827,75 @@ class AutoEncoder(CustomNet):
         self.decoder = nn.Sequential(nn.Linear(2048, 4096), nn.ReLU(True), nn.Linear(4096, lin_size), nn.Tanh())
 
     def forward(self, x):
+        """Encode and reconstruct the input tensor."""
         x = self.encoder(x)
         return self.decoder(x)
 
 
 class Model:
+    """
+    High-level wrapper for training, evaluating, saving, and loading M/EEG neural networks.
+
+    Provides a scikit-learn-like interface around PyTorch models created via
+    :func:`create_net`, paired with a :class:`TrainingTracker` for metric logging,
+    early stopping, and checkpoint persistence.
+
+    Parameters
+    ----------
+    name : str
+        Model name used for saved checkpoints (``.pt``) and training summaries (``.mat``).
+    net_option : str
+        Network architecture option passed to :func:`create_net`
+        (e.g., ``'meegnet'``, ``'eegnet'``, ``'vgg'``, ``'mlp'``, ``'varcnn'``, ``'lfcnn'``).
+    input_size : tuple
+        Input shape ``(S, C, T)`` where ``S`` is the number of sensor types,
+        ``C`` is the number of channels, and ``T`` is the number of time samples.
+    n_outputs : int
+        Number of output classes.
+    save_path : str, optional
+        Directory where model outputs (checkpoint ``.pt``, tracker ``.mat``) are saved
+        directly. Defaults to None.
+    learning_rate : float, optional
+        Optimizer learning rate. Defaults to 1e-5.
+    optimizer : callable, optional
+        PyTorch optimizer class. Defaults to ``torch.optim.Adam``.
+    criterion : callable, optional
+        Loss function. Defaults to ``nn.CrossEntropyLoss()``.
+    n_folds : int, optional
+        Number of folds for cross-validation. Defaults to 5.
+    device : str, optional
+        Target compute device (``'cuda'`` or ``'cpu'``). Falls back to ``'cpu'`` if CUDA
+        is unavailable. Defaults to ``'cuda'``.
+    net_params : dict, optional
+        Additional architecture hyperparameters forwarded to :func:`create_net`.
+        Defaults to None.
+
+    Attributes
+    ----------
+    name : str
+        Model name.
+    input_size : tuple
+        Expected single-sample input shape ``(S, C, T)``.
+    net : nn.Module
+        Underlying PyTorch neural network.
+    n_outputs : int
+        Number of output classes.
+    n_folds : int
+        Number of cross-validation folds.
+    criterion : callable
+        Loss function used during training and evaluation.
+    save_path : str or None
+        Directory for checkpoints and training summaries.
+    lr : float
+        Learning rate.
+    optimizer : torch.optim.Optimizer
+        Instantiated optimizer for ``net.parameters()``.
+    tracker : TrainingTracker
+        Tracker recording training/validation/test metrics and checkpoints.
+    device : str
+        Active device (``'cuda'`` or ``'cpu'``).
+    """
+
     def __init__(
         self,
         name: str,
@@ -781,35 +910,6 @@ class Model:
         device: str = 'cuda',
         net_params: dict = None,
     ) -> None:
-        """
-        Initialize the Model class.
-
-        Parameters
-        ----------
-        name : str
-            Model name.
-        net_option : str
-            Network architecture option.
-        input_size : tuple
-            Input shape (C, H, W) or (S, C, T) for EEG data.
-        n_outputs : int
-            Number of output classes.
-        save_path : str, optional
-            Directory where model outputs (checkpoint .pt, tracker .mat) are saved
-            directly. Defaults to None.
-        learning_rate : float, optional
-            Learning rate. Defaults to 0.00001.
-        optimizer : callable, optional
-            Optimizer function. Defaults to Adam.
-        criterion : callable, optional
-            Loss function. Defaults to CrossEntropyLoss.
-        n_folds : int, optional
-            Number of folds for cross-validation. Defaults to 5.
-        device : str, optional
-            Device to use (cuda or cpu). Defaults to "cuda".
-        net_params : dict, optional
-            Network architecture parameters. Defaults to None.
-        """
         assert isinstance(name, str), 'Name must be a string'
         assert isinstance(input_size, tuple), 'Input size must be a tuple'
         assert len(input_size) == 3, 'Input size must have 3 dimensions'
@@ -858,6 +958,9 @@ class Model:
         ----------
         dataset
             Dataset to train on.
+        fold : int, optional
+            Cross-validation fold index (0 to ``n_folds - 1``). If None, uses a single
+            train/validation split via ``dataset.split_data()``. Defaults to None.
         batch_size : int, optional
             Batch size for training. Defaults to 128.
         patience : int, optional
@@ -869,11 +972,14 @@ class Model:
             Maximum number of epochs to train. Defaults to None.
         model_path : str, optional
             Path to save the model. Defaults to None.
+        early_stop : str, optional
+            Validation metric used for early stopping (``'loss'`` or ``'accuracy'``).
+            Defaults to ``'loss'``.
         num_workers : int, optional
             Number of workers for data loading. Defaults to 4.
         continue_training : bool, optional
-            Wether to pick up training from last checkpoint. By default False. Use when
-            training stopped abbruptly because of an error, or to re-train or fine-tune
+            Whether to pick up training from last checkpoint. By default False. Use when
+            training stopped abruptly because of an error, or to re-train or fine-tune
             the model.
         verbose : int, optional
             The verbosity level. By default 3.
@@ -885,7 +991,7 @@ class Model:
         This method trains the model using the provided dataset and hyperparameters.
         It uses early stopping based on the validation loss and saves the model
         periodically. The training summary (.mat) is rewritten on every epoch.
-        the checkpoint is only rewritten when the early stopping criterion improves.
+        The checkpoint is only rewritten when the early stopping criterion improves.
         """
         assert len(dataset.data) > 0, 'Dataset is empty.'
         # Check dataset compatibility
@@ -956,9 +1062,11 @@ class Model:
             epoch += 1
 
     def fit(self, *args, **kwargs):
+        """Alias for :meth:`train`."""
         return self.train(args, *kwargs)
 
     def train_batch(self, batch):
+        """Run a single forward/backward optimization step on one mini-batch."""
         self.optimizer.zero_grad()
         if len(batch) > 2:
             X, y, groups = batch
@@ -974,6 +1082,7 @@ class Model:
         return loss
 
     def display_progress(self, i, epoch, loss, n_batches, verbose=3):
+        """Log intra-epoch batch progress according to verbosity level."""
         progress = f'Epoch: {epoch} // Batch {i + 1}/{n_batches} // loss = {loss:.5f}'
         if n_batches > 10:
             if i % (n_batches // 10) == 0 and verbose > 2:
@@ -982,6 +1091,7 @@ class Model:
             LOG.info(progress)
 
     def train_epoch(self, epoch, trainloader, verbose):
+        """Train the network for a single epoch over ``trainloader``."""
         # Train loop for a single epoch
         n_batches = len(trainloader)
         for i, batch in enumerate(trainloader):
@@ -989,6 +1099,19 @@ class Model:
             self.display_progress(i, epoch, loss, n_batches, verbose=verbose)
 
     def evaluate(self, dataloader):
+        """
+        Evaluate average loss and accuracy over a PyTorch ``DataLoader``.
+
+        Parameters
+        ----------
+        dataloader : torch.utils.data.DataLoader
+            DataLoader yielding ``(X, y)`` or ``(X, y, groups)`` batches.
+
+        Returns
+        -------
+        tuple of float
+            ``(loss, accuracy)`` averaged over all samples in ``dataloader``.
+        """
         was_training = self.net.training
         self.net.eval()
         with torch.no_grad():
@@ -1017,6 +1140,21 @@ class Model:
             return floss, faccuracy
 
     def validate(self, dataset, fold: int = None):
+        """
+        Evaluate the model on the validation split of ``dataset``.
+
+        Parameters
+        ----------
+        dataset : EpochedDataset
+            Dataset containing validation samples.
+        fold : int, optional
+            Cross-validation fold index. Defaults to None.
+
+        Returns
+        -------
+        tuple of float
+            ``(valid_loss, valid_acc)``.
+        """
         if fold is None:
             _, valid_index, _ = dataset.split_data()
         else:
@@ -1034,6 +1172,21 @@ class Model:
         return valid_loss, valid_acc
 
     def test(self, dataset, fold: int = None):
+        """
+        Evaluate the best saved checkpoint on the held-out test set of ``dataset``.
+
+        Parameters
+        ----------
+        dataset : EpochedDataset
+            Dataset exposing a held-out test set via ``dataset.testDataset()``.
+        fold : int, optional
+            Kept for backwards compatibility; unused. Defaults to None.
+
+        Returns
+        -------
+        tuple of float
+            ``(test_loss, test_acc)``.
+        """
         # Restore the best checkpoint (early-stopped epoch) before evaluating on the test set.
         if os.path.exists(self.tracker.model_path):
             self.load()
@@ -1052,6 +1205,19 @@ class Model:
         return test_loss, test_acc
 
     def n_parameters(self, model: nn.Module | None = None):
+        """
+        Count the total number of trainable parameters in the network.
+
+        Parameters
+        ----------
+        model : nn.Module, optional
+            PyTorch module to count parameters for. Defaults to ``self.net``.
+
+        Returns
+        -------
+        int
+            Total number of trainable parameters.
+        """
         if model is None:
             model = self.net
         model_parameters = filter(lambda p: p.requires_grad, model.parameters())
@@ -1068,6 +1234,14 @@ class Model:
         return model_path
 
     def from_pretrained(self, repo=None):
+        """
+        Download and load pretrained model weights from Hugging Face Hub.
+
+        Parameters
+        ----------
+        repo : str, optional
+            Hugging Face repository ID. Defaults to ``'lamaroufle/meegnet'``.
+        """
         model_path = self._get_from_hub(repo)
         self.load(model_path)
 
@@ -1107,11 +1281,13 @@ class Model:
             LOG.error(f'Model file not found: {model_path}')
 
     def compute_accuracy(self, y_pred, target):
+        """Compute classification accuracy for a batch of logits and integer targets."""
         # Compute
         correct = torch.eq(y_pred.max(1)[1], target).sum().type(torch.FloatTensor)
         return correct / len(target)
 
     def get_feature_weights(self):
+        """Return a list of NumPy weight arrays from the ``feature_extraction`` layers."""
         weights = []
         for layer in self.net.feature_extraction:
             if hasattr(layer, 'weight'):
@@ -1119,6 +1295,7 @@ class Model:
         return weights
 
     def get_clf_weights(self):
+        """Return a list of NumPy weight arrays from the ``classif`` layers."""
         weights = []
         for layer in self.net.classif:
             if hasattr(layer, 'weight'):
@@ -1126,18 +1303,60 @@ class Model:
         return weights
 
     def plot_accuracy(self, option='both'):
+        """Plot training and/or validation accuracy curves via :attr:`tracker`."""
         return self.tracker.plot_accuracy(option)
 
     def plot_loss(self, option='both'):
+        """Plot training and/or validation loss curves via :attr:`tracker`."""
         return self.tracker.plot_loss(option)
 
     def save(self, model_path: str = None):
+        """
+        Save the network state, optimizer state, and training summary to disk.
+
+        Parameters
+        ----------
+        model_path : str, optional
+            Destination path for the ``.pt`` checkpoint. Defaults to ``self.tracker.model_path``.
+        """
         self.tracker.set_model_path(model_path)
         checkpoint = {'state_dict': self.net.state_dict(), 'optimizer': self.optimizer.state_dict()}
         self.tracker.save(checkpoint)
 
 
 class TrainingTracker:
+    """
+    Tracks training, validation, and test metrics, early-stopping state, and checkpoints.
+
+    Parameters
+    ----------
+    save_path : str or None
+        Directory where checkpoints (``.pt``) and training summaries (``.mat``) are saved.
+    name : str
+        Base filename for checkpoints and summaries.
+    model_path : str, optional
+        Explicit path to the ``.pt`` checkpoint file. If None, constructed from
+        ``save_path`` and ``name``.
+
+    Attributes
+    ----------
+    progress : dict
+        Per-epoch lists for ``train_losses``, ``train_accuracies``, ``validation_losses``,
+        ``validation_accuracies``, and ``epoch_times``.
+    best : dict
+        Best metrics and epoch achieved according to ``early_stop``.
+    test : dict
+        Held-out ``test_loss`` and ``test_accuracy``.
+    early_stop : str
+        Criterion used for early stopping (``'loss'`` or ``'accuracy'``).
+    total_training_time : float
+        Cumulative wall-clock training time in seconds.
+    patience_state : int
+        Number of consecutive epochs without improvement.
+    model_path : str
+        Path to the ``.pt`` checkpoint file.
+    """
+
     def __init__(self, save_path, name, model_path: str = None):
         self.progress = {
             'train_losses': [],
@@ -1164,9 +1383,11 @@ class TrainingTracker:
         self.set_model_path(model_path)
 
     def start_epoch(self) -> None:
+        """Record the start timestamp of an epoch."""
         self._epoch_start = time.time()
 
     def stop_epoch(self) -> float:
+        """Stop the epoch timer, record its duration, and return elapsed seconds."""
         if self._epoch_start is None:
             return 0.0
         epoch_time = time.time() - self._epoch_start
@@ -1181,9 +1402,11 @@ class TrainingTracker:
         return epoch_time
 
     def format_total_time(self) -> str:
+        """Format ``total_training_time`` as a human-readable string."""
         return nice_time(self.total_training_time)
 
     def set_model_path(self, model_path: str = None) -> None:
+        """Set the checkpoint file path (defaults to ``<save_path>/<name>.pt``)."""
         self.model_path = os.path.join(self.save_path, self.name + '.pt') if model_path is None else model_path
 
     def update(self, epoch, tloss, tacc, vloss, vacc, net, optimizer, early_stop: str = 'loss') -> None:
@@ -1260,6 +1483,7 @@ class TrainingTracker:
             LOG.error(f'Error saving model to file: {self.model_path}')
 
     def load(self, mat_path):
+        """Load saved training progress and metrics from a ``.mat`` summary file."""
         data = loadmat(mat_path)
         for key, value in data.items():
             if key.startswith('__'):
@@ -1276,6 +1500,23 @@ class TrainingTracker:
                 self.early_stop = str(np.array(value).squeeze())
 
     def plot_metric(self, metric_type: str, option: str = 'both', early_stop: bool = True):
+        """
+        Plot training and/or validation accuracy or loss over epochs.
+
+        Parameters
+        ----------
+        metric_type : str
+            Metric to plot (``'accuracy'`` or ``'loss'``).
+        option : str, optional
+            Which curves to plot (``'both'``, ``'train'``, or ``'valid'``). Defaults to ``'both'``.
+        early_stop : bool, optional
+            Whether to draw a vertical line at the best (early-stopped) epoch. Defaults to True.
+
+        Returns
+        -------
+        matplotlib.figure.Figure
+            Generated matplotlib figure.
+        """
         assert option in ['both', 'train', 'valid']
         assert metric_type in ['accuracy', 'loss']
         metric_key = {'accuracy': 'accuracies', 'loss': 'losses'}
@@ -1311,7 +1552,9 @@ class TrainingTracker:
         return fig
 
     def plot_accuracy(self, option: str = 'both', early_stop: bool = True):
+        """Plot accuracy curves over epochs using :meth:`plot_metric`."""
         return self.plot_metric(metric_type='accuracy', option=option, early_stop=early_stop)
 
     def plot_loss(self, option: str = 'both', early_stop: bool = True):
+        """Plot loss curves over epochs using :meth:`plot_metric`."""
         return self.plot_metric(metric_type='loss', option=option, early_stop=early_stop)

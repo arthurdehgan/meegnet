@@ -1,5 +1,6 @@
 guzzle_sphinx_theme
 nbsphinx
+ipython
 mne
 torch
 numpy

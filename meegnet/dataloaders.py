@@ -175,12 +175,18 @@ class EpochedDataset:
         The scaling method. available options are "zscore" and "minmax". By default, minmax.
     n_samples : int, optional
         The number of samples to include, by default None.
+    split_sizes : tuple or float, optional
+        A tuple of ``(train_size, valid_size, test_size)`` summing to 1, or a float in ``(0, 0.9)``
+        specifying the training fraction (with 0.1 held out for test and the remainder for validation).
+        Defaults to ``(0.7, 0.2, 0.1)``.
     sensortype : str, optional
         The type of sensor to use, by default None.
     lso : bool, optional
         Leave subjects out. If False, within-subject splitting is used, by default False.
     random_state : int, optional
         The random state for reproducibility, by default 0.
+    target_labels : list, optional
+        Ordered list of unique target labels for string-to-integer encoding, by default None.
     data_path : str, optional
         Path to the folder containing the dataset (with the downsampled_{sfreq} subfolder).
         Can also be set later through load()/load_from_path().
@@ -478,6 +484,8 @@ class EpochedDataset:
         target_col : str, optional
             Column name for targets in the CSV file. When None, reuses the instance's
             target_col (set through __init__ or preload), falling back to 'label'.
+        subject_col : str, optional
+            Column holding the subject IDs. Defaults to ``'sub'``.
         """
 
         # Ensure data_path is set
@@ -611,6 +619,7 @@ class EpochedDataset:
         return data, targets, groups
 
     def set_groups(self, groups):
+        """Set and encode subject group labels as an integer tensor."""
         self._clean_groups(groups)
 
     def _clean_groups(self, groups=None):
@@ -635,6 +644,7 @@ class EpochedDataset:
         return targets
 
     def random_sub(self):
+        """Return a randomly selected subject ID from ``subject_list``."""
         return np.random.choice(self.subject_list)
 
     def __len__(self):
@@ -909,6 +919,7 @@ class EpochedDataset:
         return torch.utils.data.TensorDataset(self.test_data[index], self.test_targets[index])
 
     def set_targets(self, targets, target_labels=None):
+        """Set target labels, encoding string labels to integers when necessary."""
         targets = np.asarray(targets)
         if not np.issubdtype(targets.dtype, np.integer):
             targets, target_labels = string_to_int(targets, target_labels)
@@ -919,70 +930,67 @@ class EpochedDataset:
 
 class ContinuousDataset(EpochedDataset):
     """
-            Creates a dataset from continuous data by loading continuous data and splitting it in segments according to set parameters.
+    Creates a dataset from continuous data by loading continuous recordings and
+    splitting them into fixed-length segments according to the specified windowing parameters.
 
-            Parameters
-            ----------
-            window : float, optional
-                Window size in seconds. Defaults to 2.
-            overlap : float, optional
-                Overlap between windows (0-1). Defaults to 0.
-            offset : int, optional
-                Offset in seconds. Defaults to 10.
-            sfreq : float, optional
-                Sampling frequency. Defaults to 500.
-            n_subjects : int, optional
-                Number of subjects. Defaults to None (all subjects).
-            scaling : str, optional
-                The scaling method. available options are "zscore" and "minmax". By default, minmax.
-            n_samples : int, optional
-                Number of samples per subject. Defaults to None.
-            split_sizes(tuple or int), optional
-                A tuple of (train_size, valid_size, test_size) for splits or a float <= 1,
-                in which case the test size is deduced to be 10% of the total pool and the valid size the remainder.
-            sensortype : str, optional
-                Sensor type. Defaults to None.
+    Parameters
+    ----------
+    window : int or float, optional
+        Window size in seconds. Defaults to 2.
+    overlap : float, optional
+        Overlap fraction between consecutive windows in ``[0, 1)``. Defaults to 0.
+    offset : int, optional
+        Initial offset in seconds before windowing begins. Defaults to 10.
+    sfreq : int or float, optional
+        Sampling frequency in Hz. Defaults to 500.
+    n_subjects : int, optional
+        Number of subjects to load. Defaults to None (all subjects).
+    scaling : str, optional
+        Scaling method, either ``'zscore'`` or ``'minmax'``. Defaults to ``'minmax'``.
+    n_samples : int, optional
+        Number of samples per subject. Defaults to None.
+    split_sizes : tuple or float, optional
+        A tuple of ``(train_size, valid_size, test_size)`` summing to 1, or a float in ``(0, 0.9)``
+        specifying the training fraction (with 10% held out for test and the remainder for validation).
+        Defaults to ``(0.7, 0.2, 0.1)``.
+    sensortype : str, optional
+        Sensor type filter (e.g., ``'MAG'``, ``'GRAD'``, ``'ALL'``). Defaults to None.
     lso : bool, optional
-                    Leave subjects out. Defaults to False.
-            random_state : int, optional
-                    Random state for reproducibility. Defaults to 0.
-            data_path : str, optional
-                    Path to the folder containing the dataset (with the downsampled_{sfreq} subfolder).
-                    Can also be set later through load()/load_from_path().
-            csv_path : str, optional
-                    Full path to the participants info CSV file. Defaults to participants_info.csv in data_path.
-            target_col : str, optional
-                    Name of the CSV column holding the target labels. Stored on the instance and
-                    reused by load()/load_from_path() when no explicit target_col is passed;
-                    falls back to "label" when unset.
+        Leave subjects out when splitting. Defaults to False.
+    random_state : int, optional
+        Random seed for reproducibility. Defaults to 0.
+    data_path : str, optional
+        Path to the folder containing the dataset (with the ``downsampled_{sfreq}`` subfolder).
+        Can also be set later through ``load()`` / ``load_from_path()``.
+    csv_path : str, optional
+        Full path to the participants info CSV file. Defaults to ``participants_info.csv`` in ``data_path``.
+    target_col : str, optional
+        Name of the CSV column holding the target labels. Stored on the instance and
+        reused by ``load()`` / ``load_from_path()`` when no explicit ``target_col`` is passed;
+        falls back to ``'label'`` when unset.
 
-            Attributes
-            ----------
-            window : int
-                Window size in seconds.
-            overlap : float
-                Overlap between windows.
-            offset : int
-                Offset in seconds.
-            sfreq : int
-                Sampling frequency.
-            n_subjects : int
-                Number of subjects.
-            n_samples : int
-                Number of samples per subject.
-            data : torch.Tensor
-                Data.
-            targets : torch.Tensor
-                targets.
-            groups : list
-                Groups.
-            subject_list : list
-                Subject list.
-
-            Methods
-            -------
-            _load_sub(filepath)
-                Loads a subject's data with windowing and overlap.
+    Attributes
+    ----------
+    window : int or float
+        Window size in seconds.
+    overlap : float
+        Overlap fraction between windows.
+    offset : int
+        Offset in seconds.
+    sfreq : int or float
+        Sampling frequency.
+    n_subjects : int
+        Number of subjects.
+    n_samples : int
+        Number of samples per subject.
+    data : torch.Tensor
+        Loaded segment data.
+    targets : torch.Tensor
+        Encoded target labels.
+    groups : torch.Tensor
+        Subject group indices.
+    subject_list : list
+        List of loaded subject IDs.
     """
 
     def __init__(
@@ -1002,28 +1010,6 @@ class ContinuousDataset(EpochedDataset):
         csv_path: str | None = None,
         target_col: str | None = None,
     ) -> None:
-        """
-                        Initializes the ContinuousDataset.
-
-        Args:
-                        window (int): Window size in seconds.
-                        overlap (float): Window overlap.
-                        offset (int): Offset in seconds.
-                        sfreq (int): Sampling frequency.
-                        n_subjects (int): Number of subjects.
-                        scaling (str): The scaling method used.
-                        n_samples (int): Number of samples per subject.
-                        split_sizes(tuple or int): a tuple of (train_size, valid_size, test_size)
-                            for splits or a float <= 1, in which case the test size is deduced to be
-                            10%% of the total pool and the valid size the remainder.
-                        sensortype (str): Sensor type.
-                        lso (bool): Leave subjects out.
-                        random_state (int): Random state for reproducibility.
-                        data_path (str): Path to the folder containing the dataset.
-                        csv_path (str): Full path to the participants info CSV file.
-                        target_col (str): Name of the CSV column holding the target labels.
-        """
-
         super().__init__(
             sfreq,
             n_subjects,
