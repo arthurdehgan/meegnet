@@ -871,22 +871,22 @@ def compute_cams(net, target_layers, dataset, verbose=3):
             continue
 
         for i, _ in enumerate(sub_dataset.target_labels):
-            gradcam = GradCAM(model=net, target_layers=target_layers)
             input_tensor = sub_dataset.data[sub_dataset.targets == i]
 
             # Check model confidence
-            outputs = net(input_tensor.float().to('cuda'))  # Forward pass
-            probabilities = F.softmax(outputs, dim=1)
-            confidences = probabilities[:, i].cpu()  # Confidence for class `i`
+            with torch.no_grad():
+                outputs = net(input_tensor.float().to('cuda'))  # Forward pass
+                probabilities = F.softmax(outputs, dim=1)
+                confidences = probabilities[:, i].cpu()  # Confidence for class `i`
             high_conf_indices = confidences > 0.9  # Filter high-confidence predictions
 
             if high_conf_indices.sum() > 0:  # Only proceed if there are high-confidence predictions
                 high_conf_input_tensor = input_tensor[high_conf_indices]
+                targets = [ClassifierOutputTarget(i)] * len(high_conf_input_tensor)
 
                 # Compute Grad-CAM only for high-confidence samples
-                grayscale_cam = gradcam(
-                    input_tensor=high_conf_input_tensor.float(), targets=[ClassifierOutputTarget(i)]
-                )
+                with GradCAM(model=net, target_layers=target_layers) as gradcam:
+                    grayscale_cam = gradcam(input_tensor=high_conf_input_tensor.float(), targets=targets)
                 valid_cams = [cam for cam in grayscale_cam if not np.isnan(cam).any() and cam.max() > 0]
 
                 if len(valid_cams) > 0:
