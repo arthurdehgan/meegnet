@@ -14,11 +14,11 @@ import matplotlib.cm as mpl_color_map
 from matplotlib.gridspec import GridSpec
 from collections.abc import Iterable
 from joblib import Parallel, delayed
+from meegnet.layer import DepthwiseConv2d, SeparableConv2d
 from meegnet.utils import compute_psd, cuda_check
-from pytorch_grad_cam import GuidedBackpropReLUModel
-from pytorch_grad_cam import GradCAM
+from pytorch_grad_cam import GradCAM, GuidedBackpropReLUModel, HiResCAM
 from pytorch_grad_cam.utils.model_targets import ClassifierOutputTarget
-from pytorch_grad_cam.utils.image import show_cam_on_image, preprocess_image
+from pytorch_grad_cam.utils.image import preprocess_image, scale_cam_image, show_cam_on_image
 import torch.nn.functional as F
 import cv2
 from mpl_toolkits.axes_grid1 import make_axes_locatable
@@ -827,33 +827,179 @@ def plot_epoch(data, title: str = None):
     return fig, axes
 
 
-def compute_cams(net, target_layers, dataset, verbose=3):
+def _conv2d_dead_border(conv: torch.nn.Conv2d) -> tuple[int, int]:
+    """Return per-side ``(dead_h, dead_w)`` outputs that depend strictly on zero-padding."""
+    if conv.bias is not None:
+        return (0, 0)
+    kh, kw = conv.kernel_size if isinstance(conv.kernel_size, tuple) else (conv.kernel_size, conv.kernel_size)
+    ph, pw = conv.padding if isinstance(conv.padding, tuple) else (conv.padding, conv.padding)
+    sh, sw = conv.stride if isinstance(conv.stride, tuple) else (conv.stride, conv.stride)
+    if not isinstance(ph, int) or not isinstance(pw, int):
+        return (0, 0)
+    dead_h = 0 if ph < kh else (ph - kh) // sh + 1
+    dead_w = 0 if pw < kw else (pw - kw) // sw + 1
+    return (dead_h, dead_w)
+
+
+def _layer_dead_border(layer: torch.nn.Module) -> tuple[int, int]:
+    """Compute per-side ``(dead_h, dead_w)`` strictly zero-padded borders for a conv module."""
+    if isinstance(layer, torch.nn.Conv2d):
+        return _conv2d_dead_border(layer)
+    if isinstance(layer, DepthwiseConv2d):
+        return _conv2d_dead_border(layer.depthwise)
+    if isinstance(layer, SeparableConv2d):
+        if layer.pointwise.bias is not None:
+            return (0, 0)
+        dh1, dw1 = _layer_dead_border(layer.depthwise)
+        dh2, dw2 = _conv2d_dead_border(layer.pointwise)
+        pw = layer.pointwise
+        kh, kw = pw.kernel_size if isinstance(pw.kernel_size, tuple) else (pw.kernel_size, pw.kernel_size)
+        sh, sw = pw.stride if isinstance(pw.stride, tuple) else (pw.stride, pw.stride)
+        total_h = (dh1 // sh if kh == 1 else 0) + dh2
+        total_w = (dw1 // sw if kw == 1 else 0) + dw2
+        return (total_h, total_w)
+    return (0, 0)
+
+
+def get_active_crop_transform(target_layers):
     """
-    Compute subject-averaged Grad-CAM maps for high-confidence predictions across a dataset.
+    Build a ``reshape_transform`` that strips strictly zero-padded outer borders
+    from a target convolutional layer's activations and gradients.
+
+    Parameters
+    ----------
+    target_layers : list of nn.Module
+        Target convolutional layer(s) passed to a CAM extractor.
+
+    Returns
+    -------
+    callable or None
+        Transform cropping dead zero-padded rows/columns, or ``None`` if none exist.
+    """
+    if len(target_layers) != 1:
+        return None
+    dead_h, dead_w = _layer_dead_border(target_layers[0])
+    if dead_h == 0 and dead_w == 0:
+        return None
+
+    def _crop(tensor: torch.Tensor) -> torch.Tensor:
+        h_slice = slice(dead_h, -dead_h) if dead_h > 0 else slice(None)
+        w_slice = slice(dead_w, -dead_w) if dead_w > 0 else slice(None)
+        return tensor[:, :, h_slice, w_slice]
+
+    return _crop
+
+
+def _resolve_cam_class(method):
+    """Resolve a CAM method name or class to a ``pytorch_grad_cam`` class."""
+    if isinstance(method, type):
+        return method
+    cam_classes = {'hirescam': HiResCAM, 'gradcam': GradCAM}
+    key = str(method).lower().replace('-', '').replace('_', '')
+    if key not in cam_classes:
+        raise ValueError(f"Unsupported CAM method '{method}'. Expected one of {tuple(cam_classes)} or a CAM class.")
+    return cam_classes[key]
+
+
+def _make_temporal_cam_class(cam_cls):
+    """Wrap a CAM class to collapse the spatial axis equally into a 1D temporal profile."""
+
+    class _TemporalCAM(cam_cls):
+        def compute_cam_per_layer(self, input_tensor, targets, eigen_smooth):
+            if self.detach:
+                activations_list = [a.cpu().data.numpy() for a in self.activations_and_grads.activations]
+                grads_list = [g.cpu().data.numpy() for g in self.activations_and_grads.gradients]
+            else:
+                activations_list = list(self.activations_and_grads.activations)
+                grads_list = list(self.activations_and_grads.gradients)
+
+            target_width = input_tensor.shape[-1]
+            cam_per_target_layer = []
+            for i, target_layer in enumerate(self.target_layers):
+                layer_activations = activations_list[i] if i < len(activations_list) else None
+                layer_grads = grads_list[i] if i < len(grads_list) else None
+                cam = self.get_cam_image(
+                    input_tensor, target_layer, targets, layer_activations, layer_grads, eigen_smooth
+                )
+                cam = np.maximum(cam, 0)
+                # Average across remaining spatial rows equally before temporal upsampling
+                cam_1d = cam.mean(axis=1, keepdims=True)
+                scaled = scale_cam_image(cam_1d, (target_width, 1))
+                cam_per_target_layer.append(scaled[:, None, :])
+            return cam_per_target_layer
+
+    return _TemporalCAM
+
+
+def compute_cams(
+    net,
+    target_layers,
+    dataset,
+    verbose=3,
+    method='HiResCAM',
+    reshape_transform=None,
+    crop_zero_padding=True,
+    temporal_only=False,
+):
+    """
+    Compute subject-averaged CAM maps for high-confidence predictions across a dataset.
+
+    Defaults to ``HiResCAM``, which preserves per-sensor spatial weighting when targeting
+    pre-spatial-mixing layers (e.g., ``EEGNet.feature_extraction[0]``). For post-spatial-mixing
+    layers (e.g., ``EEGNet.feature_extraction[7]``), pass ``method='GradCAM'`` and
+    ``temporal_only=True`` to extract 1D timing-only curves without spatial distortion.
 
     Parameters
     ----------
     net : nn.Module
         Trained PyTorch neural network.
     target_layers : list of nn.Module
-        Convolutional layer(s) to target for Grad-CAM.
+        Convolutional layer(s) to target for CAM extraction.
     dataset : EpochedDataset
         Preloaded (but not yet data-loaded) dataset containing subject metadata.
     verbose : int, optional
         Logging verbosity level. Defaults to 3.
+    method : str or type, optional
+        CAM method name (``'HiResCAM'`` or ``'GradCAM'``) or ``pytorch_grad_cam`` class.
+        Defaults to ``'HiResCAM'``.
+    reshape_transform : callable, optional
+        Optional transform applied to activations and gradients before CAM computation.
+        When ``None`` and ``crop_zero_padding=True``, strictly zero-padded borders of the
+        target layer are cropped automatically.
+    crop_zero_padding : bool, optional
+        Whether to automatically strip strictly zero-padded outer borders from the target
+        layer when ``reshape_transform`` is ``None``. Defaults to True.
+    temporal_only : bool, optional
+        If True, collapse the spatial axis equally into a 1D temporal profile of length ``T``
+        per trial (returning ``(n_subjects, T)`` per class). Defaults to False.
 
     Returns
     -------
     list of np.ndarray
-        Per-class arrays of subject-averaged Grad-CAM activation maps.
+        Per-class arrays of subject-averaged CAM maps: shape ``(n_subjects, C, T)`` when
+        ``temporal_only=False`` or ``(n_subjects, T)`` when ``temporal_only=True``.
     """
     assert len(dataset.subject_list) != 0, (
         'No subject in the dataset, please use dataset.preload before using this function.'
     )
     assert len(dataset.data) == 0, 'Do not load the dataset before using this function.'
-    all_cams = [[], []]
 
-    # GradCAM requires inference mode: dropout off and BatchNorm using running stats.
+    cam_cls = _resolve_cam_class(method)
+    if temporal_only:
+        cam_cls = _make_temporal_cam_class(cam_cls)
+
+    if reshape_transform is None and crop_zero_padding:
+        reshape_transform = get_active_crop_transform(target_layers)
+
+    try:
+        device = next(net.parameters()).device
+    except StopIteration:
+        device = torch.device(cuda_check())
+
+    n_classes = len(dataset.target_labels) if dataset.target_labels else 2
+    all_cams = [[] for _ in range(n_classes)]
+
+    # CAM requires inference mode: dropout off and BatchNorm using running stats.
     was_training = net.training
     net.eval()
 
@@ -870,23 +1016,32 @@ def compute_cams(net, target_layers, dataset, verbose=3):
         if len(sub_dataset) == 0:
             continue
 
+        if len(all_cams) < len(sub_dataset.target_labels):
+            all_cams.extend([] for _ in range(len(sub_dataset.target_labels) - len(all_cams)))
+
         for i, _ in enumerate(sub_dataset.target_labels):
             input_tensor = sub_dataset.data[sub_dataset.targets == i]
+            if len(input_tensor) == 0:
+                continue
 
             # Check model confidence
             with torch.no_grad():
-                outputs = net(input_tensor.float().to('cuda'))  # Forward pass
+                outputs = net(input_tensor.float().to(device))  # Forward pass
                 probabilities = F.softmax(outputs, dim=1)
                 confidences = probabilities[:, i].cpu()  # Confidence for class `i`
             high_conf_indices = confidences > 0.9  # Filter high-confidence predictions
 
             if high_conf_indices.sum() > 0:  # Only proceed if there are high-confidence predictions
-                high_conf_input_tensor = input_tensor[high_conf_indices]
+                high_conf_input_tensor = input_tensor[high_conf_indices].float().to(device)
                 targets = [ClassifierOutputTarget(i)] * len(high_conf_input_tensor)
 
-                # Compute Grad-CAM only for high-confidence samples
-                with GradCAM(model=net, target_layers=target_layers) as gradcam:
-                    grayscale_cam = gradcam(input_tensor=high_conf_input_tensor.float(), targets=targets)
+                # Compute CAM only for high-confidence samples
+                with cam_cls(
+                    model=net, target_layers=target_layers, reshape_transform=reshape_transform
+                ) as cam_extractor:
+                    grayscale_cam = cam_extractor(input_tensor=high_conf_input_tensor, targets=targets)
+                if temporal_only:
+                    grayscale_cam = grayscale_cam.squeeze(axis=1)
                 valid_cams = [cam for cam in grayscale_cam if not np.isnan(cam).any() and cam.max() > 0]
 
                 if len(valid_cams) > 0:
@@ -898,16 +1053,16 @@ def compute_cams(net, target_layers, dataset, verbose=3):
     return [np.array(label_cams) for label_cams in all_cams]
 
 
-def plot_cam(input_tensor, cams, name, label, out_path='.', colorbar=True, cmap='viridis'):
+def plot_cam(input_tensor, cams, name, label, out_path='.', colorbar=True, cmap='viridis', method='HiResCAM'):
     """
-    Overlay averaged Grad-CAM activation maps on an input sample and save the figure.
+    Overlay averaged CAM activation maps on an input sample and save the figure.
 
     Parameters
     ----------
     input_tensor : torch.Tensor or np.ndarray
         Example input tensor with shape ``(N, S, C, T)``.
     cams : np.ndarray
-        Array of Grad-CAM maps to average along axis 0.
+        Array of CAM maps to average along axis 0.
     name : str
         Model or experiment name prefix for saved image filenames.
     label : str
@@ -918,13 +1073,15 @@ def plot_cam(input_tensor, cams, name, label, out_path='.', colorbar=True, cmap=
         Whether to include a colorbar next to the heatmap. Defaults to True.
     cmap : str, optional
         Matplotlib colormap name. Defaults to ``'viridis'``.
+    method : str, optional
+        CAM method label used in plot title and output filenames. Defaults to ``'HiResCAM'``.
 
     Returns
     -------
     matplotlib.figure.Figure
         Generated matplotlib figure.
     """
-    cam_output_path = os.path.join(out_path, f'{name}_{label}_GradCAM.png')
+    cam_output_path = os.path.join(out_path, f'{name}_{label}_{method}.png')
 
     grayscale_cam = cams.mean(axis=0)
     grayscale_cam = (grayscale_cam - grayscale_cam.min()) / (grayscale_cam.max() - grayscale_cam.min())
@@ -934,8 +1091,6 @@ def plot_cam(input_tensor, cams, name, label, out_path='.', colorbar=True, cmap=
     cam_image = show_cam_on_image(img, grayscale_cam, use_rgb=True)
     cam_image = cv2.cvtColor(cam_image, cv2.COLOR_RGB2BGR)
 
-    method = 'GradCAM'
-
     if os.path.exists(cam_output_path):
         os.remove(cam_output_path)
     cv2.imwrite(cam_output_path, cam_image)
@@ -944,7 +1099,7 @@ def plot_cam(input_tensor, cams, name, label, out_path='.', colorbar=True, cmap=
     fig, ax = plt.subplots()
     ax.imshow(img, aspect='auto')  # Show the original image
     im = ax.imshow(grayscale_cam, cmap=cmap, alpha=0.7)  # Overlay heatmap
-    ax.set_title(f'{name}_{method}_{label} Grad-CAM')
+    ax.set_title(f'{name}_{method}_{label}')
     ax.set_xlabel('Time (s)')
     ax.set_ylabel('Sensors')
     ax.set_xticks([0, 75, 150, 225, 300, 375])  # Set x-axis ticks
@@ -958,6 +1113,79 @@ def plot_cam(input_tensor, cams, name, label, out_path='.', colorbar=True, cmap=
         cbar.set_ticks([0, 0.5, 1])
         cbar.set_ticklabels([0, 0.5, 1])
 
-    plt.savefig(os.path.join(out_path, f'{name}_{label}_GradCAM_with_colorbar.png'))
+    plt.savefig(os.path.join(out_path, f'{name}_{label}_{method}_with_colorbar.png'))
     plt.show()
+    return fig
+
+
+def plot_temporal_cam(
+    temporal_cams,
+    labels,
+    sfreq=500,
+    stim_tick=75,
+    name='',
+    out_path=None,
+    title='Grad-CAM Temporal Importance',
+    show=True,
+):
+    """
+    Plot 1D subject-averaged temporal CAM curves (mean +/- SEM) across classes.
+
+    Intended for post-spatial-mixing layers (such as ``EEGNet.feature_extraction[7]``)
+    whose feature maps retain temporal structure but no genuine sensor-level localization.
+
+    Parameters
+    ----------
+    temporal_cams : list of np.ndarray
+        Per-class arrays of shape ``(n_subjects, T)`` returned by
+        ``compute_cams(..., temporal_only=True)``.
+    labels : list of str
+        Class display names matching ``temporal_cams``.
+    sfreq : int or float, optional
+        Sampling frequency in Hz. Defaults to 500.
+    stim_tick : int, optional
+        Sample index of stimulus onset (``t = 0 s``). Defaults to 75.
+    name : str, optional
+        Model prefix for saved figure filename. Defaults to ``''``.
+    out_path : str, optional
+        Directory in which to save the figure. If ``None``, the figure is not saved.
+    title : str, optional
+        Plot title. Defaults to ``'Layer-7 Grad-CAM Temporal Importance'``.
+    show : bool, optional
+        Whether to call ``plt.show()``. Defaults to True.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        Generated matplotlib figure.
+    """
+    fig, ax = plt.subplots(figsize=(8, 3.5), layout='constrained')
+    for label, cams in zip(labels, temporal_cams):
+        if len(cams) == 0:
+            continue
+        cams = np.asarray(cams)
+        if cams.ndim == 3:
+            cams = cams.mean(axis=1)
+        times = (np.arange(cams.shape[-1]) - stim_tick) / sfreq
+        mean_curve = cams.mean(axis=0)
+        sem_curve = cams.std(axis=0, ddof=1) / np.sqrt(len(cams)) if len(cams) > 1 else np.zeros_like(mean_curve)
+        peak_idx = int(np.argmax(mean_curve))
+        peak_time = times[peak_idx]
+        (line,) = ax.plot(times, mean_curve, linewidth=2, label=f'{label} (peak {peak_time:.3f} s)')
+        ax.fill_between(times, mean_curve - sem_curve, mean_curve + sem_curve, color=line.get_color(), alpha=0.2)
+        ax.axvline(peak_time, color=line.get_color(), linestyle=':', linewidth=1.2, alpha=0.8)
+
+    ax.axvline(0.0, color='black', linestyle='--', linewidth=1, label='Stimulus onset')
+    ax.set_xlabel('Time (s)')
+    ax.set_ylabel('Mean normalized Grad-CAM')
+    ax.set_title(title)
+    ax.spines['top'].set_visible(False)
+    ax.spines['right'].set_visible(False)
+    ax.legend(frameon=False)
+
+    if out_path is not None:
+        prefix = f'{name}_' if name else ''
+        fig.savefig(os.path.join(out_path, f'{prefix}temporal_GradCAM.png'), dpi=300, bbox_inches='tight')
+    if show:
+        plt.show()
     return fig

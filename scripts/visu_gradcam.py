@@ -8,12 +8,12 @@ from PIL import Image
 import matplotlib.pyplot as plt
 from meegnet.parsing import parser, save_config, get_model_name
 from meegnet.network import Model
-from meegnet.viz import plot_masked_epoch
+from meegnet.viz import get_active_crop_transform, plot_masked_epoch
 from meegnet_functions import load_single_subject, prepare_logging, get_input_size
 
 
 # from pytorch_grad_cam import GuidedBackpropReLUModel
-from pytorch_grad_cam import GradCAM
+from pytorch_grad_cam import HiResCAM
 
 #     HiResCAM,
 #     ScoreCAM,
@@ -106,34 +106,33 @@ if __name__ == '__main__':
     ### MAIN LOOP ###
     #################
 
-    for i, layer in enumerate(net.feature_extraction):
-        target_layers = [layer]
-        gradcam = GradCAM(model=net, target_layers=target_layers)
+    # Target the pre-spatial-mixing layer with HiResCAM so sensor-level structure is preserved.
+    target_layers = [net.feature_extraction[0]]
+    reshape_transform = get_active_crop_transform(target_layers)
+    cam_extractor = HiResCAM(model=net, target_layers=target_layers, reshape_transform=reshape_transform)
 
-        all_cams = []
-        all_trials = None
-        for sub in subj_list:
-            data = load_single_subject(sub, n_samples, args, verbose=0).data
-            if data == []:
-                continue
-            input_tensor = data.to(torch.float)  # can be multiple images
+    all_cams = []
+    all_trials = None
+    for sub in subj_list:
+        data = load_single_subject(sub, n_samples, args, verbose=0).data
+        if data == []:
+            continue
+        input_tensor = data.to(torch.float)
 
-            # You can also pass aug_smooth=True and eigen_smooth=True, to apply smoothing.
-            grayscale_cam = gradcam(input_tensor=input_tensor, targets=None)
+        grayscale_cam = cam_extractor(input_tensor=input_tensor, targets=None)
 
-            # In this example grayscale_cam has only one image in the batch:
-            all_cams.append(np.mean(grayscale_cam, 0))
-            if all_trials is None:
-                all_trials = data.mean(axis=0)[0] / n_sub
-            else:
-                all_trials += data.mean(axis=0)[0] / n_sub
+        all_cams.append(np.mean(grayscale_cam, 0))
+        if all_trials is None:
+            all_trials = data.mean(axis=0)[0] / n_sub
+        else:
+            all_trials += data.mean(axis=0)[0] / n_sub
 
-        all_cams = np.array(all_cams)
-        cams = np.mean(all_cams, axis=0)
-        cams_img = cv2.merge([cams, cams, cams])
+    all_cams = np.array(all_cams)
+    cams = np.mean(all_cams, axis=0)
+    cams_img = cv2.merge([cams, cams, cams])
 
-        img = Image.fromarray(np.uint8(255 * cams_img))
-        img.save(os.path.join(viz_path, f'gradcam_masklayer{i}.png'))
+    img = Image.fromarray(np.uint8(255 * cams_img))
+    img.save(os.path.join(viz_path, 'hirescam_masklayer0.png'))
 
-        plot_masked_epoch(all_trials, cams)
-        plt.savefig(os.path.join(viz_path, f'average_trial_layer{i}.png'), dpi=400)
+    plot_masked_epoch(all_trials, cams)
+    plt.savefig(os.path.join(viz_path, 'average_trial_layer0.png'), dpi=400)
