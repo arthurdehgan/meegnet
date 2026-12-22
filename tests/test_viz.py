@@ -7,12 +7,16 @@ import numpy as np
 import pytest
 import torch
 
-from meegnet.network import EEGNet, MEEGNet
+from meegnet.network import MLP, EEGNet, LfCNN, MEEGNet, Model, VarCNN
 from meegnet.viz import (
     combine_planar_saliencies,
     compute_cams,
+    compute_haufe_patterns,
     compute_input_x_gradient,
     compute_saliency_maps,
+    compute_temporal_rf_times,
+    find_last_feature_layer,
+    find_spatial_conv_layer,
     generate_saliency_figure,
     get_active_crop_transform,
     get_positive_negative_saliency,
@@ -290,3 +294,126 @@ def test_combine_planar_saliencies():
 
     with pytest.raises(ValueError, match='Unsupported method'):
         combine_planar_saliencies(arr, method='invalid')
+
+
+def test_get_feature_weights_includes_depthwise_and_separable(tmp_path):
+    meeg_model = Model('test_meeg', 'meegnet', (3, 16, 128), 2, save_path=str(tmp_path), device='cpu')
+    meeg_weights = meeg_model.get_feature_weights()
+    assert len(meeg_weights) == 4
+    assert meeg_weights[0].shape == (100, 3, 16, 1)
+
+    eeg_model = Model('test_eeg', 'eegnet', (3, 16, 128), 2, save_path=str(tmp_path), device='cpu')
+    eeg_weights = eeg_model.get_feature_weights()
+    shapes = [w.shape for w in eeg_weights]
+    # DepthwiseConv2d spatial filter (32, 1, 16, 1) and SeparableConv2d (32, 1, 1, 16) + (32, 32, 1, 1)
+    assert (32, 1, 16, 1) in shapes
+    assert (32, 1, 1, 16) in shapes
+    assert (32, 32, 1, 1) in shapes
+
+
+def test_find_spatial_and_last_feature_layers():
+    meegnet = MEEGNet((3, 102, 400), 2, n_linear=64)
+    assert find_spatial_conv_layer(meegnet)[0] == 0
+    assert find_last_feature_layer(meegnet, post_activation=False)[0] == 8
+    assert find_last_feature_layer(meegnet, post_activation=True)[0] == 10
+
+    eegnet = EEGNet((3, 102, 400), 2)
+    assert find_spatial_conv_layer(eegnet)[0] == 2
+    assert find_last_feature_layer(eegnet, post_activation=False)[0] == 7
+    assert find_last_feature_layer(eegnet, post_activation=True)[0] == 9
+
+    varcnn = VarCNN((3, 102, 400), 2)
+    assert find_spatial_conv_layer(varcnn)[0] == 0
+
+    lfcnn = LfCNN((3, 102, 400), 2)
+    assert find_spatial_conv_layer(lfcnn)[0] == 0
+
+    mlp = MLP((3, 16, 64), 2, {'mlp_width': 32, 'mlp_depth': 2, 'mlp_dropout': 0.5})
+    with pytest.raises(ValueError, match='No spatial convolutional layer'):
+        find_spatial_conv_layer(mlp)
+    with pytest.raises(ValueError, match='No convolutional layer'):
+        find_last_feature_layer(mlp)
+
+
+def test_compute_temporal_rf_times_matches_forward_shapes_and_offsets():
+    meegnet = MEEGNet((3, 102, 400), 2, n_linear=64).eval()
+    # Layer 8 (last conv): 400 -> 338, receptive field [t, t+62], center at t + 31 (+62 ms at 500 Hz)
+    times_l8 = compute_temporal_rf_times(list(meegnet.feature_extraction)[:9], n_samples=400, sfreq=500, stim_tick=75)
+    assert len(times_l8) == 338
+    assert np.isclose(times_l8[0], (31.0 - 75.0) / 500.0)
+    assert np.isclose(times_l8[-1], (337.0 + 31.0 - 75.0) / 500.0)
+
+    # Layer 10 (post-MaxPool+ReLU): 400 -> 319, center at t + 40.5
+    times_l10 = compute_temporal_rf_times(list(meegnet.feature_extraction)[:11], n_samples=400, sfreq=500, stim_tick=75)
+    assert len(times_l10) == 319
+    assert np.isclose(times_l10[0], (40.5 - 75.0) / 500.0)
+
+    # Verify EEGNet layer 9 (ELU after SeparableConv2d) matches actual forward output width
+    eegnet = EEGNet((3, 102, 400), 2).eval()
+    with torch.no_grad():
+        x = torch.zeros(1, 3, 102, 400)
+        for layer in list(eegnet.feature_extraction)[:10]:
+            x = layer(x)
+    times_eeg = compute_temporal_rf_times(list(eegnet.feature_extraction)[:10], n_samples=400, sfreq=500, stim_tick=75)
+    assert len(times_eeg) == x.shape[-1]
+
+
+def test_compute_haufe_patterns_exact_recovery_and_architectures():
+    # Synthetic linear generative model X = A_true @ S + eps (with correlated noise)
+    # Backward demixing W cancels noise so W != A_true, whereas Haufe recovers A_true.
+    rng = np.random.default_rng(7)
+    n_sensors, n_channels, n_filters = 2, 6, 3
+    dim = n_sensors * n_channels
+    n_trials, n_time = 40, 100
+    n_total = n_trials * n_time
+
+    a_true = rng.normal(size=(dim, n_filters))
+    s_true = rng.normal(size=(n_filters, n_total))
+    noise_mix = rng.normal(size=(dim, dim))
+    eps = 0.25 * (noise_mix @ rng.normal(size=(dim, n_total)))
+    x_flat = a_true @ s_true + eps
+
+    # Optimal linear demixing W = Cov(X)^{-1} A_true (A_true^T Cov(X)^{-1} A_true)^{-1}
+    x_c = x_flat - x_flat.mean(axis=1, keepdims=True)
+    cov_x = (x_c @ x_c.T) / (n_total - 1)
+    cov_x_inv = np.linalg.inv(cov_x)
+    w_demix = cov_x_inv @ a_true @ np.linalg.inv(a_true.T @ cov_x_inv @ a_true)
+
+    class _LinearSpatialNet(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.input_size = (n_sensors, n_channels, n_time)
+            conv = torch.nn.Conv2d(n_sensors, n_filters, (n_channels, 1), bias=False)
+            with torch.no_grad():
+                conv.weight.copy_(torch.from_numpy(w_demix.T.reshape(n_filters, n_sensors, n_channels, 1)).float())
+            self.feature_extraction = torch.nn.Sequential(conv)
+
+    net = _LinearSpatialNet()
+    x_4d = x_flat.reshape(n_sensors, n_channels, n_trials, n_time).transpose(2, 0, 1, 3)
+    recovered = compute_haufe_patterns(net, x_4d, joint_sensors=True, reg=1e-8)
+    assert recovered.shape == (n_filters, n_sensors, n_channels)
+    a_expected = a_true.T.reshape(n_filters, n_sensors, n_channels)
+    # Cosine similarity between recovered Haufe pattern and ground-truth A_true should be ~1
+    for k in range(n_filters):
+        cos_sim = np.dot(recovered[k].ravel(), a_expected[k].ravel()) / (
+            np.linalg.norm(recovered[k]) * np.linalg.norm(a_expected[k])
+        )
+        assert cos_sim > 0.99
+
+    # Verify MEEGNet (joint and per-sensor) and EEGNet (depthwise) + training-mode preservation
+    data_small = torch.randn(4, 3, 16, 128)
+    meegnet = MEEGNet((3, 16, 128), 2, n_linear=64)
+    meegnet.train()
+    pat_joint = compute_haufe_patterns(meegnet, data_small, joint_sensors=True)
+    pat_sep = compute_haufe_patterns(meegnet, data_small, joint_sensors=False)
+    assert meegnet.training is True
+    assert pat_joint.shape == (100, 3, 16)
+    assert pat_sep.shape == (100, 3, 16)
+    assert np.isfinite(pat_joint).all() and np.isfinite(pat_sep).all()
+
+    eegnet = EEGNet((3, 16, 128), 2)
+    eegnet.train()
+    pat_eeg = compute_haufe_patterns(eegnet, data_small)
+    assert eegnet.training is True
+    assert pat_eeg.shape == (32, 1, 16)
+    assert np.isfinite(pat_eeg).all()

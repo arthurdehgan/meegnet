@@ -1287,10 +1287,19 @@ class Model:
         return correct / len(target)
 
     def get_feature_weights(self):
-        """Return a list of NumPy weight arrays from the ``feature_extraction`` layers."""
+        """Return a list of NumPy weight arrays from the ``feature_extraction`` layers.
+
+        Includes weights from composite convolutional wrappers (:class:`DepthwiseConv2d`
+        and :class:`SeparableConv2d`) in addition to standard modules exposing ``.weight``.
+        """
         weights = []
         for layer in self.net.feature_extraction:
-            if hasattr(layer, 'weight'):
+            if isinstance(layer, DepthwiseConv2d):
+                weights.append(layer.depthwise.weight.cpu().detach().numpy())
+            elif isinstance(layer, SeparableConv2d):
+                weights.append(layer.depthwise.depthwise.weight.cpu().detach().numpy())
+                weights.append(layer.pointwise.weight.cpu().detach().numpy())
+            elif hasattr(layer, 'weight') and layer.weight is not None:
                 weights.append(layer.weight.cpu().detach().numpy())
         return weights
 

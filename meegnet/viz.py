@@ -1385,3 +1385,279 @@ def plot_temporal_cam(
     if show:
         plt.show()
     return fig
+
+
+def find_spatial_conv_layer(net: torch.nn.Module) -> tuple[int, torch.nn.Module]:
+    """
+    Locate the spatial-filtering convolutional layer inside ``net.feature_extraction``.
+
+    Identifies the first convolutional module (``Conv2d`` or ``DepthwiseConv2d``) whose
+    kernel spans the sensor axis (``kh == n_channels`` or ``kh > 1 and kw == 1``).
+
+    Parameters
+    ----------
+    net : nn.Module
+        Neural network exposing ``feature_extraction`` and ``input_size``.
+
+    Returns
+    -------
+    tuple of (int, nn.Module)
+        ``(layer_idx, layer)`` for the spatial-filtering layer.
+
+    Raises
+    ------
+    ValueError
+        If no spatial-filtering convolutional layer is found.
+    """
+    n_channels = net.input_size[1] if hasattr(net, 'input_size') else None
+    for idx, layer in enumerate(net.feature_extraction):
+        conv = layer.depthwise if isinstance(layer, DepthwiseConv2d) else layer
+        if isinstance(conv, torch.nn.Conv2d):
+            kh, kw = conv.kernel_size if isinstance(conv.kernel_size, tuple) else (conv.kernel_size, conv.kernel_size)
+            if (n_channels is not None and kh == n_channels and kw == 1) or (kh > 1 and kw == 1):
+                return idx, layer
+    raise ValueError(f'No spatial convolutional layer found in {type(net).__name__}.feature_extraction.')
+
+
+def find_last_feature_layer(net: torch.nn.Module, post_activation: bool = True) -> tuple[int, torch.nn.Module]:
+    """
+    Locate the final convolutional feature layer in ``net.feature_extraction``.
+
+    Parameters
+    ----------
+    net : nn.Module
+        Neural network exposing ``feature_extraction``.
+    post_activation : bool, optional
+        If True, advance past immediately following normalization, pooling, and
+        activation layers so activations reflect the post-nonlinearity representation
+        fed downstream (e.g., ``MEEGNet.feature_extraction[10]`` or
+        ``EEGNet.feature_extraction[9]``). If False, return the last convolutional
+        module itself. Defaults to True.
+
+    Returns
+    -------
+    tuple of (int, nn.Module)
+        ``(layer_idx, layer)`` for the target layer.
+
+    Raises
+    ------
+    ValueError
+        If no convolutional layer is found in ``net.feature_extraction``.
+    """
+    conv_types = (torch.nn.Conv2d, DepthwiseConv2d, SeparableConv2d)
+    last_conv_idx = None
+    for idx, layer in enumerate(net.feature_extraction):
+        if isinstance(layer, conv_types):
+            last_conv_idx = idx
+    if last_conv_idx is None:
+        raise ValueError(f'No convolutional layer found in {type(net).__name__}.feature_extraction.')
+
+    if not post_activation:
+        return last_conv_idx, net.feature_extraction[last_conv_idx]
+
+    activation_types = (torch.nn.ReLU, torch.nn.ELU, torch.nn.GELU, torch.nn.LeakyReLU, torch.nn.Tanh, torch.nn.Sigmoid)
+    passthrough_types = (torch.nn.BatchNorm2d, torch.nn.MaxPool2d, torch.nn.AvgPool2d)
+    target_idx = last_conv_idx
+    for idx in range(last_conv_idx + 1, len(net.feature_extraction)):
+        layer = net.feature_extraction[idx]
+        if isinstance(layer, activation_types):
+            target_idx = idx
+            break
+        if isinstance(layer, passthrough_types):
+            target_idx = idx
+            continue
+        break
+    return target_idx, net.feature_extraction[target_idx]
+
+
+def _step_temporal_rf(layer: torch.nn.Module, cur_len: int, center0: float, jump: float, rf_len: int):
+    """Update 1D temporal receptive-field state across a single module."""
+    if isinstance(layer, DepthwiseConv2d):
+        return _step_temporal_rf(layer.depthwise, cur_len, center0, jump, rf_len)
+    if isinstance(layer, SeparableConv2d):
+        cur_len, center0, jump, rf_len = _step_temporal_rf(layer.depthwise, cur_len, center0, jump, rf_len)
+        return _step_temporal_rf(layer.pointwise, cur_len, center0, jump, rf_len)
+
+    if isinstance(layer, (torch.nn.Conv2d, torch.nn.MaxPool2d, torch.nn.AvgPool2d)):
+        kw = layer.kernel_size[1] if isinstance(layer.kernel_size, tuple) else layer.kernel_size
+        stride = layer.stride if layer.stride is not None else layer.kernel_size
+        sw = stride[1] if isinstance(stride, tuple) else stride
+        pw = layer.padding[1] if isinstance(layer.padding, tuple) else layer.padding
+        dilation = getattr(layer, 'dilation', 1)
+        dw = dilation[1] if isinstance(dilation, tuple) else dilation
+        if not isinstance(pw, int):
+            raise TypeError(f'Non-integer padding {pw!r} is not supported for receptive-field calculation.')
+        eff_kw = dw * (kw - 1) + 1
+        out_len = (cur_len + 2 * pw - eff_kw) // sw + 1
+        center0 = center0 + ((eff_kw - 1) / 2.0 - pw) * jump
+        rf_len = rf_len + (eff_kw - 1) * jump
+        jump = jump * sw
+        return out_len, center0, jump, rf_len
+
+    return cur_len, center0, jump, rf_len
+
+
+def compute_temporal_rf_times(layers, n_samples: int, sfreq: float = 500, stim_tick: int = 75) -> np.ndarray:
+    """
+    Compute exact receptive-field-centered timestamps (in seconds) for a sequence of layers.
+
+    Tracks valid-convolution shrinkage, padding, pooling, and striding along the time axis
+    so feature-map activations align with input-signal time rather than being stretched
+    across ``n_samples``.
+
+    Parameters
+    ----------
+    layers : iterable of nn.Module
+        Ordered sequence of modules from input up to and including the hooked layer
+        (e.g., ``list(net.feature_extraction)[:layer_id + 1]``).
+    n_samples : int
+        Number of input time samples ``T``.
+    sfreq : float, optional
+        Sampling frequency in Hz. Defaults to 500.
+    stim_tick : int, optional
+        Input sample index corresponding to ``t = 0 s`` (stimulus onset). Defaults to 75.
+
+    Returns
+    -------
+    np.ndarray
+        1D array of receptive-field center times in seconds for each output time bin.
+    """
+    cur_len = int(n_samples)
+    center0 = 0.0
+    jump = 1.0
+    rf_len = 1
+    for layer in layers:
+        cur_len, center0, jump, rf_len = _step_temporal_rf(layer, cur_len, center0, jump, rf_len)
+    centers = center0 + np.arange(cur_len, dtype=np.float64) * jump
+    return (centers - stim_tick) / float(sfreq)
+
+
+def _haufe_from_cov(x_mat: np.ndarray, w_mat: np.ndarray, reg: float = 1e-6) -> np.ndarray:
+    """Compute Haufe forward patterns ``A = Cov(X) @ W @ inv(Cov(S))`` from centered ``(D, M)`` data."""
+    n_samples = x_mat.shape[1]
+    if n_samples < 2:
+        raise ValueError('At least 2 time samples are required to estimate covariance for Haufe patterns.')
+    x_centered = x_mat - x_mat.mean(axis=1, keepdims=True)
+    cov_x = (x_centered @ x_centered.T) / float(n_samples - 1)
+    s_mat = w_mat.T @ x_centered
+    cov_s = (s_mat @ s_mat.T) / float(n_samples - 1)
+    k = cov_s.shape[0]
+    scale = np.trace(cov_s) / float(max(k, 1))
+    cov_s_reg = cov_s + reg * (scale if scale > 0 else 1.0) * np.eye(k, dtype=np.float64)
+    try:
+        inv_cov_s = np.linalg.inv(cov_s_reg)
+    except np.linalg.LinAlgError:
+        inv_cov_s = np.linalg.pinv(cov_s_reg)
+    return cov_x @ w_mat @ inv_cov_s
+
+
+def compute_haufe_patterns(
+    net: torch.nn.Module, data, layer_idx: int | None = None, joint_sensors: bool = True, reg: float = 1e-6
+) -> np.ndarray:
+    """
+    Compute Haufe et al. (2014) forward spatial activation patterns ``A = Cov(X) W Cov(S)^{-1}``.
+
+    Transforms backward spatial filter weights ``W`` into interpretable forward topographic
+    patterns ``A`` that reflect how underlying neural sources project onto MEG/EEG sensors,
+    accounting for sensor covariance and correlated-noise cancellation.
+
+    Supports both full spatial-mixing layers (e.g., ``MEEGNet``, ``VarCNN``, ``LfCNN``
+    where layer 0 is ``Conv2d(S, K, (C, 1))``) and depthwise spatial layers (e.g., ``EEGNet``
+    ``feature_extraction[2]`` ``DepthwiseConv2d``).
+
+    Parameters
+    ----------
+    net : nn.Module
+        Trained neural network exposing ``feature_extraction``.
+    data : torch.Tensor or np.ndarray
+        Input epochs of shape ``(N, S, C, T)`` used to estimate the input covariance ``Cov(X)``.
+    layer_idx : int, optional
+        Index of the spatial convolutional layer in ``net.feature_extraction``. If ``None``,
+        located automatically via :func:`find_spatial_conv_layer`.
+    joint_sensors : bool, optional
+        For full spatial conv layers mixing all ``S`` sensor types simultaneously, whether to
+        compute the joint ``(S * C) x (S * C)`` covariance across all sensor types (recommended,
+        mathematically exact for ``MEEGNet``) or separate ``C x C`` covariances per sensor type.
+        Defaults to True.
+    reg : float, optional
+        Relative Tikhonov regularization factor added to ``Cov(S)`` before inversion for
+        numerical stability. Defaults to ``1e-6``.
+
+    Returns
+    -------
+    np.ndarray
+        Forward activation patterns of shape ``(n_filters, n_sensor_types, n_channels)``
+        (e.g., ``(100, 3, 102)`` for ``MEEGNet``, ``(32, 1, 102)`` for ``EEGNet``).
+    """
+    if layer_idx is None:
+        layer_idx, layer = find_spatial_conv_layer(net)
+    else:
+        layer = net.feature_extraction[layer_idx]
+
+    conv = layer.depthwise if isinstance(layer, DepthwiseConv2d) else layer
+    if not isinstance(conv, torch.nn.Conv2d):
+        raise TypeError(f'Layer {layer_idx} ({type(layer).__name__}) is not a supported spatial conv layer.')
+
+    try:
+        device = next(net.parameters()).device
+    except StopIteration:
+        device = torch.device('cpu')
+
+    x_tensor = torch.as_tensor(data, dtype=torch.float32, device=device)
+    if x_tensor.ndim != 4:
+        raise ValueError(f'Expected 4D input data (N, S, C, T), got shape {tuple(x_tensor.shape)}.')
+
+    was_training = net.training
+    net.eval()
+    with torch.no_grad():
+        x_in = x_tensor
+        for prev_layer in list(net.feature_extraction)[:layer_idx]:
+            x_in = prev_layer(x_in)
+    net.train(was_training)
+
+    x_np = x_in.detach().cpu().numpy().astype(np.float64)
+    w_np = conv.weight.detach().cpu().numpy().astype(np.float64)
+    k_out, _, kh, kw = w_np.shape
+    if kw != 1:
+        raise ValueError(f'Expected spatial kernel width 1, got kernel shape {(kh, kw)}.')
+
+    # Crop symmetric dead zero-padding along the sensor axis if upstream temporal conv padded H
+    h_in = x_np.shape[2]
+    if h_in > kh:
+        trim = (h_in - kh) // 2
+        x_np = x_np[:, :, trim : trim + kh, :]
+    elif h_in < kh:
+        raise ValueError(f'Spatial input height {h_in} is smaller than kernel height {kh}.')
+
+    n_trials, n_in_ch, n_chan, n_time = x_np.shape
+
+    if conv.groups == 1:
+        # Full spatial mixing across all input channels/sensor types: W has shape (K, S, C, 1)
+        if joint_sensors:
+            x_mat = x_np.transpose(1, 2, 0, 3).reshape(n_in_ch * n_chan, n_trials * n_time)
+            w_mat = w_np.squeeze(-1).reshape(k_out, n_in_ch * n_chan).T
+            a_mat = _haufe_from_cov(x_mat, w_mat, reg=reg)
+            return a_mat.T.reshape(k_out, n_in_ch, n_chan)
+
+        patterns = np.zeros((k_out, n_in_ch, n_chan), dtype=np.float64)
+        for s in range(n_in_ch):
+            x_s = x_np[:, s, :, :].transpose(1, 0, 2).reshape(n_chan, n_trials * n_time)
+            w_s = w_np[:, s, :, 0].T
+            a_s = _haufe_from_cov(x_s, w_s, reg=reg)
+            patterns[:, s, :] = a_s.T
+        return patterns
+
+    # Depthwise / grouped spatial conv (e.g., EEGNet): each group g has D spatial filters
+    if n_in_ch % conv.groups != 0 or k_out % conv.groups != 0:
+        raise ValueError(f'Incompatible groups={conv.groups} for in_channels={n_in_ch}, out_channels={k_out}.')
+    in_per_group = n_in_ch // conv.groups
+    out_per_group = k_out // conv.groups
+    patterns = np.zeros((k_out, in_per_group, n_chan), dtype=np.float64)
+    for g in range(conv.groups):
+        in_slice = slice(g * in_per_group, (g + 1) * in_per_group)
+        out_slice = slice(g * out_per_group, (g + 1) * out_per_group)
+        x_g = x_np[:, in_slice, :, :].transpose(1, 2, 0, 3).reshape(in_per_group * n_chan, n_trials * n_time)
+        w_g = w_np[out_slice, :, :, 0].reshape(out_per_group, in_per_group * n_chan).T
+        a_g = _haufe_from_cov(x_g, w_g, reg=reg)
+        patterns[out_slice] = a_g.T.reshape(out_per_group, in_per_group, n_chan)
+    return patterns
