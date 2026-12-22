@@ -30,7 +30,11 @@ mne.set_log_level(False)
 
 def compute_saliency_maps(dataset, net, sal_path, threshold=0.95, labels=None, epoched=False):
     """
-    Compute and save Guided Backpropagation saliency maps for high-confidence predictions.
+    Compute and save gradient-based saliency maps for high-confidence predictions.
+
+    Uses ``GuidedBackpropReLUModel`` when the network contains ``nn.ReLU`` layers;
+    for networks without ``nn.ReLU`` (such as ``EEGNet``, which uses ``nn.ELU``),
+    this computes vanilla input gradients (``d(y_c)/dx``) and logs a warning.
 
     Parameters
     ----------
@@ -48,8 +52,15 @@ def compute_saliency_maps(dataset, net, sal_path, threshold=0.95, labels=None, e
     epoched : bool, optional
         Whether to separate and save saliency maps per target class. Defaults to False.
     """
+    try:
+        device = next(net.parameters()).device
+    except StopIteration:
+        device = torch.device(cuda_check())
 
-    device = cuda_check()
+    if not any(isinstance(m, torch.nn.ReLU) for m in net.modules()):
+        LOG.warning('No nn.ReLU layers found in model; GuidedBackpropReLUModel will compute vanilla input gradients.')
+
+    was_training = net.training
     GBP = GuidedBackpropReLUModel(net, device=device)
 
     if labels is None:
@@ -59,37 +70,42 @@ def compute_saliency_maps(dataset, net, sal_path, threshold=0.95, labels=None, e
     data = dataset.data
     targets = dataset.targets
     if epoched:
-        target_saliencies = [[[], []], [[], []]]
+        target_saliencies = [[[], []] for _ in range(len(labels))]
     else:
         target_saliencies = [[], []]
 
-    # For each of those trial with associated label:
-    for trial, label in zip(data, targets):
-        X = trial
-        while len(X.shape) < 4:
-            X = X[np.newaxis, :]
-        X = X.float().to(device)
-        # Compute predictions of the trained network, and confidence
-        preds = torch.nn.Softmax(dim=1)(net(X)).detach().cpu()
-        pred = preds.argmax().item()
-        confidence = preds.max()
-        label = int(label)
+    try:
+        # For each trial with associated label:
+        for trial, label in zip(data, targets):
+            X = trial
+            while len(X.shape) < 4:
+                X = X[np.newaxis, :]
+            X = X.float().to(device)
+            # Compute predictions of the trained network, and confidence
+            with torch.no_grad():
+                preds = torch.nn.Softmax(dim=1)(net(X)).cpu()
+            pred = preds.argmax().item()
+            confidence = preds.max().item()
+            label = int(label)
 
-        # If the confidence reaches desired treshhold (given by args.confidence)
-        if confidence >= threshold and pred == label:
-            # Compute Guided Back-propagation for given label projected on given data X
-            guided_grads = GBP(X.to(device), label)
-            guided_grads = np.rollaxis(guided_grads, 2, 0)
-            # Compute saliencies
-            pos_saliency, neg_saliency = get_positive_negative_saliency(guided_grads)
+            # If the confidence reaches desired threshold
+            if confidence >= threshold and pred == label:
+                # Compute gradient saliency for given label projected on given data X
+                guided_grads = GBP(X, label)
+                guided_grads = np.rollaxis(guided_grads, 2, 0)
+                # Compute saliencies
+                pos_saliency, neg_saliency = get_positive_negative_saliency(guided_grads)
 
-            # Depending on the task, add saliencies in lists
-            if epoched:
-                target_saliencies[label][0].append(pos_saliency)
-                target_saliencies[label][1].append(neg_saliency)
-            else:
-                target_saliencies[0].append(pos_saliency)
-                target_saliencies[1].append(neg_saliency)
+                # Depending on the task, add saliencies in lists
+                if epoched:
+                    target_saliencies[label][0].append(pos_saliency)
+                    target_saliencies[label][1].append(neg_saliency)
+                else:
+                    target_saliencies[0].append(pos_saliency)
+                    target_saliencies[1].append(neg_saliency)
+    finally:
+        net.train(was_training)
+
     # With all saliencies computed, we save them in the specified save-path
     n_saliencies = 0
     if epoched:
@@ -101,12 +117,11 @@ def compute_saliency_maps(dataset, net, sal_path, threshold=0.95, labels=None, e
     LOG.info(f'{n_saliencies} saliency maps computed for {sub}')
     for j, sal_type in enumerate(('pos', 'neg')):
         if epoched:
-            for i, label in enumerate(labels):
+            for i, _ in enumerate(labels):
                 sal_filepath = os.path.join(sal_path, f'{sub}_{labels[i]}_{sal_type}_sal_{threshold}confidence.npy')
                 np.save(sal_filepath, np.array(target_saliencies[i][j]))
         else:
-            lab = '' if not epoched else f'_{labels[label]}'
-            sal_filepath = os.path.join(sal_path, f'{sub}{lab}_{sal_type}_sal_{threshold}confidence.npy')
+            sal_filepath = os.path.join(sal_path, f'{sub}_{sal_type}_sal_{threshold}confidence.npy')
             np.save(sal_filepath, np.array(target_saliencies[j]))
 
 
@@ -427,7 +442,54 @@ def compute_saliency_based_psd(saliency, trial, w_size, fs):
     return np.array(chan_data)
 
 
-def get_positive_negative_saliency(gradient):
+def combine_planar_saliencies(saliency, method='max_abs'):
+    """
+    Combine orthogonal planar gradiometer saliency channels (``PLANAR1`` and ``PLANAR2``)
+    into a single ``GRAD`` channel alongside ``MAG`` for visualization.
+
+    .. warning::
+        Combining orthogonal planar gradiometers into a single signed map is intended
+        for **visual purposes only** and may hide or attenuate some saliencies (for
+        example, when ``PLANAR1`` and ``PLANAR2`` carry strong opposite-sign gradients
+        at the same site/time, only the larger-magnitude channel is retained). For
+        full fidelity on signed maps, plot ``PLANAR1`` and ``PLANAR2`` separately; for
+        rotation-invariant unsigned maps, use ``method='rms'``.
+
+    Parameters
+    ----------
+    saliency : np.ndarray
+        Saliency array whose sensor-type axis (axis ``-3``) has length 3 in the order
+        ``(MAG, PLANAR1, PLANAR2)``, e.g. shape ``(3, C, T)`` or ``(N, 3, C, T)``.
+    method : {'max_abs', 'rms'}, optional
+        - ``'max_abs'`` (default): signed max-by-magnitude — keeps whichever of
+          ``PLANAR1`` or ``PLANAR2`` has the larger absolute value, preserving its sign.
+          Works for both opposite-sign and same-sign pairs.
+        - ``'rms'``: rotation-invariant unsigned RMS
+          ``sqrt((PLANAR1**2 + PLANAR2**2) / 2)`` alongside ``abs(MAG)``.
+
+    Returns
+    -------
+    np.ndarray
+        Combined saliency array with sensor-type axis of length 2 ``(MAG, GRAD)``.
+    """
+    if method not in ('max_abs', 'rms'):
+        raise ValueError(f"Unsupported method '{method}'. Expected 'max_abs' or 'rms'.")
+    arr = np.asarray(saliency)
+    if arr.ndim < 3 or arr.shape[-3] != 3:
+        raise ValueError(f'Expected saliency with shape (..., 3, C, T), got {arr.shape}.')
+    mag = arr[..., 0, :, :]
+    p1 = arr[..., 1, :, :]
+    p2 = arr[..., 2, :, :]
+    if method == 'max_abs':
+        # Visual-only aggregation: keeps the larger-magnitude planar channel (with its sign);
+        # may hide saliencies when orthogonal planar coils both carry strong signals.
+        grad = np.where(np.abs(p1) >= np.abs(p2), p1, p2)
+        return np.stack([mag, grad], axis=-3)
+    grad_rms = np.sqrt((p1**2 + p2**2) / 2.0)
+    return np.stack([np.abs(mag), grad_rms], axis=-3)
+
+
+def get_positive_negative_saliency(gradient, shared_scale=True):
     """
     Split a gradient array into normalized positive and negative saliency maps.
 
@@ -435,12 +497,27 @@ def get_positive_negative_saliency(gradient):
     ----------
     gradient : np.ndarray
         Gradient array of the operation to visualize.
+    shared_scale : bool, optional
+        If True (default), normalize both positive and negative parts by the same
+        maximum absolute gradient ``np.abs(gradient).max()`` so that
+        ``pos_saliency - neg_saliency`` preserves the exact signed gradient up to
+        a single positive scalar. If False, normalize positive and negative parts
+        independently to ``[0, 1]``.
 
     Returns
     -------
     tuple of np.ndarray
-        ``(pos_saliency, neg_saliency)`` normalized to ``[0, 1]``.
+        ``(pos_saliency, neg_saliency)`` in ``[0, 1]``.
     """
+    if shared_scale:
+        max_abs = np.abs(gradient).max()
+        if max_abs > 0:
+            pos_saliency = np.maximum(0, gradient) / max_abs
+            neg_saliency = np.maximum(0, -gradient) / max_abs
+        else:
+            pos_saliency = np.zeros_like(gradient)
+            neg_saliency = np.zeros_like(gradient)
+        return pos_saliency, neg_saliency
     pos_max = gradient.max()
     neg_min = gradient.min()
     pos_saliency = np.maximum(0, gradient) / pos_max if pos_max > 0 else np.zeros_like(gradient)
@@ -526,6 +603,9 @@ def generate_saliency_figure(
     show=False,
     outlines='head',
     topomap='window',
+    signed=None,
+    time_unit='ms',
+    save_formats=('.png',),
 ):
     """
     Generates a figure visualizing saliency maps for MEG data.
@@ -590,6 +670,10 @@ def generate_saliency_figure(
     assert topomap in ('timing', 'average', 'window'), (
         f"{topomap} is not a valid option for the topomap parameter. ('timing', 'average', 'window')"
     )
+    assert time_unit in ('ms', 's'), f"{time_unit} is not a valid time_unit. ('ms', 's')"
+
+    if signed is None:
+        signed = any(np.nanmin(val) < 0 for val in saliencies.values())
 
     block_size = 3
     tick_ratio = 1000 / sfreq
@@ -613,42 +697,32 @@ def generate_saliency_figure(
         assert len(gradient) == n_blocs, (
             "Can't generate figures for all sensors, check if the saliencies have been properly computed."
         )
-        gradient /= np.abs(gradient).max()
+        max_abs = np.abs(gradient).max()
+        if max_abs > 0:
+            gradient = gradient / max_abs
         for j, sensor_type in zip(range(0, n_blocs * block_size, block_size), sensors):
             idx = j // block_size
             length = gradient[idx].shape[1]
             grads = copy.copy(gradient[idx])[:, padding : length - padding]
-            # segment_length = grads.shape[1]
-            # mid_slice = (0, segment_length)
-            # gradmeans = grads[:, mid_slice[0] : mid_slice[1]].mean(axis=1)[:, np.newaxis]
-            # grads -= gradmeans  # We remove mean accross time to make the variations accross time pop-up more
             vmax = grads.max()
             vmin = grads.min()
             vlim_curr = max(abs(vmax), abs(vmin))
             if vlim_curr > vlim:
                 vlim = vlim_curr
 
+        plot_vmin = -vlim if signed else 0.0
+        plot_vmax = vlim
+        cbar_ticks = (-vlim, 0, vlim) if signed else (0, vlim)
+
         for j, sensor_type in zip(range(0, n_blocs * block_size, block_size), sensors):
             idx = j // block_size
-            # grads = gradient[idx]
-            # In an attempt to remove the edge effect:
-            # We remove the first and last edge points -> therefore tick is moved to 25 (was 75)
             length = gradient[idx].shape[1]
             grads = gradient[idx][:, padding : length - padding]
 
             segment_length = grads.shape[1]
-            # We add the mid_slice variable in an attempt to tackle the edge effects by removing mean from center values for example
-            # But it was uneffective. This could still be useful so we leave it here...
-            # mid_slice = (0, segment_length)
-            # mid_slice = (int(segment_length / 4), int(3 * segment_length / 4))
-            # gradmeans = grads[:, mid_slice[0] : mid_slice[1]].mean(axis=1)[:, np.newaxis]
-            # grads -= gradmeans  # We remove mean accross time to make the variations accross time pop-up more
-            # n_sensors = grads.shape[0]
             max_idx = np.unravel_index(abs(grads).argmax(), grads.shape)[1]
-            # max_idx = np.argmax([avg_range(arr) for arr in grads.T])
-            # max_idx = np.argmax(np.mean(grads, axis=0))
             axes.append(fig.add_subplot(grid[i, j : j + 2]))
-            plt.imshow(grads, interpolation='nearest', aspect=1, vmin=-vlim, vmax=vlim, cmap=cmap)
+            plt.imshow(grads, interpolation='nearest', aspect=1, vmin=plot_vmin, vmax=plot_vmax, cmap=cmap)
             axes[-1].spines['top'].set_visible(False)
             axes[-1].spines['right'].set_visible(False)
             axes[-1].yaxis.tick_right()
@@ -656,7 +730,7 @@ def generate_saliency_figure(
             x_ticks = [0, int(segment_length / 2), segment_length]
 
             if stim_tick is not None:
-                stim_tick_index = int(stim_tick / tick_ratio)
+                stim_tick_index = int(stim_tick / tick_ratio) - padding
                 x_ticks.append(stim_tick_index)
                 plt.axvline(x=stim_tick_index, color='black', linestyle='--', linewidth=1)
             else:
@@ -664,16 +738,17 @@ def generate_saliency_figure(
 
             if topomap != 'average':
                 plt.axvline(x=max_idx, color='red', linestyle='--', linewidth=1)
-                x_ticks.append(max_idx)
+                if all(abs(x_tick - max_idx) > 10 for x_tick in x_ticks):
+                    x_ticks.append(max_idx)
 
-            x_ticks = sorted(x_ticks)
-            tick_labels = [(x_tick - stim_tick_index) * tick_ratio for x_tick in x_ticks]
-            tick_labels[0] += edge
-            tick_labels[-1] -= edge
+            x_ticks = sorted(set(x_ticks))
+            if time_unit == 's':
+                tick_labels = [round((x_tick - stim_tick_index) * tick_ratio / 1000, 3) for x_tick in x_ticks]
+            else:
+                tick_labels = [(x_tick - stim_tick_index) * tick_ratio for x_tick in x_ticks]
 
             plt.xticks(x_ticks, tick_labels, fontsize=8)
             axes[-1].set_yticks([])
-            # plt.yticks([0, n_sensors], [n_sensors, 0])
 
             if j == 0:
                 axes[-1].text(
@@ -682,8 +757,8 @@ def generate_saliency_figure(
                 plt.ylabel('sensors')
             if i == 0:
                 plt.title(sensor_type)
-            if i == 1:
-                plt.xlabel('time (ms)')
+            if i == n_lines - 1:
+                plt.xlabel(f'time ({time_unit})')
             axes.append(fig.add_subplot(grid[i, j + 2]))
             if topomap == 'timing':
                 data = grads[:, max_idx]
@@ -692,10 +767,10 @@ def generate_saliency_figure(
                 end = max_idx + int(segment_length / 8)
                 if start < 0:
                     start = 0
-                    end = start + int(segment_length / 4)
+                    end = min(segment_length, start + int(segment_length / 4))
                 elif end > segment_length:
                     end = segment_length
-                    start = block_size * int(segment_length / 4)
+                    start = max(0, end - int(segment_length / 4))
                 data = grads[:, start:end].mean(axis=1)
             else:
                 data = grads.mean(axis=1)
@@ -706,35 +781,42 @@ def generate_saliency_figure(
                 ).tolist()
             else:
                 linfo = info
-            im, _ = plot_topomap(
-                data.ravel(),
-                linfo,
-                res=300,
-                cmap=cmap,
-                vlim=(-vlim, vlim),
-                show=False,
-                contours=0,
-                axes=axes[-1],
-                outlines=outlines,
-                sphere=0.1,
-            )
+            topomap_kwargs = {
+                'res': 300,
+                'cmap': cmap,
+                'vlim': (plot_vmin, plot_vmax),
+                'show': False,
+                'contours': 0,
+                'axes': axes[-1],
+                'sphere': 0.1,
+            }
+            if outlines is not None:
+                topomap_kwargs['outlines'] = outlines
+            im, _ = plot_topomap(data.ravel(), linfo, **topomap_kwargs)
             if topomap != 'average':
                 timing_ms = (max_idx - stim_tick_index) * tick_ratio
-                axes[-1].set_xlabel(f't = {timing_ms:.0f} ms')
+                if time_unit == 's':
+                    axes[-1].set_xlabel(f't = {timing_ms / 1000:.3f} s')
+                else:
+                    axes[-1].set_xlabel(f't = {timing_ms:.0f} ms')
             if idx == n_blocs - 1:
                 axes.append(fig.add_subplot(grid[i, n_blocs * 3]))
                 divider = make_axes_locatable(axes[-1])
                 cax = divider.append_axes('left', size='17%', pad=0.05)
-                fig.colorbar(im, cax=cax, ticks=(-vlim, 0, vlim))
+                fig.colorbar(im, cax=cax, ticks=cbar_ticks)
                 axes[-1].axis('off')
 
-    out_path = os.path.join(save_path, f'{suffix}saliencies.png')
-    # plt.tight_layout()
-    plt.savefig(out_path, dpi=300)
+    base_path = os.path.join(save_path, f'{suffix}saliencies')
+    out_paths = []
+    for ext in save_formats:
+        ext = ext if ext.startswith('.') else f'.{ext}'
+        p = f'{base_path}{ext}'
+        plt.savefig(p, dpi=300, bbox_inches='tight')
+        out_paths.append(p)
     if show:
         plt.show()
     plt.close()
-    return out_path
+    return out_paths[0] if out_paths else ''
 
 
 def colorFader(c1, c2, mix=0, alpha=0.5):
@@ -1051,6 +1133,120 @@ def compute_cams(
     net.train(was_training)
 
     return [np.array(label_cams) for label_cams in all_cams]
+
+
+def compute_input_x_gradient(
+    net, dataset, verbose=3, mode='abs', collapse_sensor_types=True, normalize=True, threshold=0.9
+):
+    """
+    Compute subject-averaged Input x Gradient attribution maps for high-confidence predictions.
+
+    Unlike CAM methods, Input x Gradient operates directly in input sensor x time space
+    (``x * d(y_c)/dx``), so it works identically for architectures whose first layer mixes
+    all sensors (e.g., ``MEEGNet``, ``VarCNN``, ``LfCNN``) as well as ``EEGNet``.
+
+    Parameters
+    ----------
+    net : nn.Module
+        Trained PyTorch neural network.
+    dataset : EpochedDataset
+        Preloaded (but not yet data-loaded) dataset containing subject metadata.
+    verbose : int, optional
+        Logging verbosity level. Defaults to 3.
+    mode : {'abs', 'positive', 'signed'}, optional
+        How to transform raw ``input * grad`` before aggregation:
+        - ``'abs'``: magnitude ``|x * grad|`` (default).
+        - ``'positive'``: ``ReLU(x * grad)`` (strictly class-supporting evidence).
+        - ``'signed'``: raw signed ``x * grad``.
+    collapse_sensor_types : bool, optional
+        If True, average across sensor types (axis 1, e.g., MAG/GRAD1/GRAD2) to produce
+        ``(n_subjects, C, T)`` per class. If False, return ``(n_subjects, S, C, T)``.
+        Defaults to True.
+    normalize : bool, optional
+        Whether to normalize each trial map by its peak magnitude before averaging within a
+        subject. Defaults to True.
+    threshold : float, optional
+        Minimum softmax confidence for class ``i`` required to include a trial. Defaults to 0.9.
+
+    Returns
+    -------
+    list of np.ndarray
+        Per-class arrays of subject-averaged Input x Gradient attribution maps.
+    """
+    if mode not in ('abs', 'positive', 'signed'):
+        raise ValueError(f"Unsupported mode '{mode}'. Expected one of ('abs', 'positive', 'signed').")
+    assert len(dataset.subject_list) != 0, (
+        'No subject in the dataset, please use dataset.preload before using this function.'
+    )
+    assert len(dataset.data) == 0, 'Do not load the dataset before using this function.'
+
+    try:
+        device = next(net.parameters()).device
+    except StopIteration:
+        device = torch.device(cuda_check())
+
+    n_classes = len(dataset.target_labels) if dataset.target_labels else 2
+    all_attrs = [[] for _ in range(n_classes)]
+
+    was_training = net.training
+    net.eval()
+
+    for sub in dataset.subject_list:
+        sub_dataset = copy.deepcopy(dataset)
+        if verbose > 2:
+            print(f'Processing subject {sub}')
+        try:
+            sub_dataset.load(dataset.data_path, one_sub=sub, verbose=verbose)
+        except Exception as e:
+            if verbose > 0:
+                print(f'Skipping subject {sub}: {e}')
+            continue
+        if len(sub_dataset) == 0:
+            continue
+
+        if len(all_attrs) < len(sub_dataset.target_labels):
+            all_attrs.extend([] for _ in range(len(sub_dataset.target_labels) - len(all_attrs)))
+
+        for i, _ in enumerate(sub_dataset.target_labels):
+            input_tensor = sub_dataset.data[sub_dataset.targets == i]
+            if len(input_tensor) == 0:
+                continue
+
+            with torch.no_grad():
+                outputs = net(input_tensor.float().to(device))
+                probabilities = F.softmax(outputs, dim=1)
+                confidences = probabilities[:, i].cpu()
+            high_conf_indices = confidences > threshold
+
+            if high_conf_indices.sum() > 0:
+                x = input_tensor[high_conf_indices].float().to(device).detach().requires_grad_(True)
+                net.zero_grad()
+                logits = net(x)
+                logits[:, i].sum().backward()
+                ixg = (x * x.grad).detach().cpu().numpy()
+
+                if mode == 'abs':
+                    attr = np.abs(ixg)
+                elif mode == 'positive':
+                    attr = np.maximum(ixg, 0.0)
+                else:
+                    attr = ixg
+
+                if collapse_sensor_types:
+                    attr = attr.mean(axis=1)
+
+                if normalize:
+                    reduce_axes = tuple(range(1, attr.ndim))
+                    denom = np.abs(attr).max(axis=reduce_axes, keepdims=True)
+                    attr = np.where(denom > 0, attr / np.where(denom > 0, denom, 1.0), 0.0)
+
+                valid = [a for a in attr if not np.isnan(a).any() and np.abs(a).max() > 0]
+                if len(valid) > 0:
+                    all_attrs[i].append(np.mean(valid, axis=0))
+
+    net.train(was_training)
+
+    return [np.array(label_attrs) for label_attrs in all_attrs]
 
 
 def plot_cam(input_tensor, cams, name, label, out_path='.', colorbar=True, cmap='viridis', method='HiResCAM'):
